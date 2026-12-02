@@ -1,3 +1,17 @@
+## 0.4.0
+
+### 删除：VS Code 语言模型工具（Copilot agent 直连）
+
+`contributes.languageModelTools` 的 8 个工具（`bastion_exec/connect/listSessions/listProfiles/habits/tail/push/pull`）
+和 `extension.ts` 里的 `vscode.lm.registerTool` 注册全部删除。
+
+**MCP 一点没动**：13 个工具、端点（`~/.bastionshell/mcp.json`）、token、鉴权、执行语义全部照旧。
+Copilot 改走 MCP —— 扩展本来就用 `contributes.mcpServerDefinitionProviders` 把端点自动交给 VS Code，
+所以 VS Code 里的 Copilot 仍然是"零配置"可用，只是走的是 MCP 这条路（和 Cursor / Claude Code 等完全一致）。
+
+> 注意：自动交给 VS Code 依赖该版本支持 MCP 定义提供者；更老的 VS Code 上 Copilot 将没有入口
+> （外部 MCP 客户端不受影响）。
+
 ## 0.3.23
 
 ### 修复：关掉终端之后，状态栏的「MFA 剩余 18s」一直转、消不掉

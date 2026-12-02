@@ -1,5 +1,5 @@
 /**
- * 扩展入口：只负责「装配」—— 建视图、注册命令和语言模型工具、挂文件监听。
+ * 扩展入口：只负责「装配」—— 建视图、注册命令、挂文件监听，并把会话能力通过 MCP 暴露出去。
  *
  * 具体实现按职责拆在各自模块里（原来这个文件有 1569 行，什么都在里面）：
  *   state.ts        共享状态（其它模块只能通过 setter 改）
@@ -76,8 +76,6 @@ import { CredentialPanel } from './credentialPanel'
 import { appendActionRecord, loadActionRecords } from './core/actionLedgerIo'
 import { getJob, onJobEvent } from './core/execJobs'
 import { recordFromJob } from './core/actionLedger'
-// 会话能力的唯一实现：语言模型工具和 MCP 工具都走它（这样两条路的行为不会分叉）
-import { sessionApi } from './aiSessionApi'
 import { registerMcp, showMcpInfo, stopMcp } from './mcpRegister'
 import { sendSelectionToAI, sendTailToAI } from './aiChat'
 import { addQuickCommand, sendQuickCommand, deleteQuickCommand, openQuickCommandsFile } from './quickCmd'
@@ -448,133 +446,6 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('bastion.uploadOverwrite')) updateOverwriteSlot()
-    })
-  )
-
-  // 注册语言模型工具：让 Copilot 等 AI 能直接调用（配合 package.json 的 languageModelTools 声明）
-  context.subscriptions.push(
-    vscode.lm.registerTool('bastion_exec', {
-      prepareInvocation: (options) => {
-        const input = options.input as { command?: string }
-        return {
-          invocationMessage: '在堡垒机服务器执行命令',
-          confirmationMessages: {
-            title: 'BastionShell 远程执行',
-            message: new vscode.MarkdownString('执行命令：\n```sh\n' + (input.command ?? '') + '\n```')
-          }
-        }
-      },
-      invoke: async (options) => {
-        const input = options.input as { command?: string; terminal?: string }
-        // 高危命令的拦截在 sessionApi 里做（和 MCP 工具同一条路径）
-        // allowActiveFallback：Copilot 直连没有"客户端身份"，而且人就坐在 VS Code 前面 ——
-        // 保留"没绑定就用活动终端"的旧行为；MCP 的外部 AI 一律严格（见 docs/session-identity.md）。
-        const output = await sessionApi.exec({ ...input, allowActiveFallback: true })
-        return new vscode.LanguageModelToolResult([new vscode.LanguageModelTextPart(output.text)])
-      }
-    }),
-    vscode.lm.registerTool('bastion_connect', {
-      prepareInvocation: (options) => {
-        const input = options.input as { profile?: string; host?: string }
-        return {
-          invocationMessage: '通过堡垒机连接目标机器',
-          confirmationMessages: {
-            title: 'BastionShell 连接目标机',
-            message: new vscode.MarkdownString(
-              `连接目标机：\n- 堡垒机档案：${input.profile ?? ''}\n- 目标主机：${input.host ?? ''}`
-            )
-          }
-        }
-      },
-      invoke: async (options) => {
-        const input = options.input as { profile?: string; host?: string; userChoice?: string; assetId?: string }
-        const r = await sessionApi.connect(input)
-        // connect 现在可能返回「需要选资产」的结构化问题：LM 工具只能给文本，所以取 text
-        const output = typeof r === 'string' ? r : r.text
-        return new vscode.LanguageModelToolResult([new vscode.LanguageModelTextPart(output)])
-      }
-    }),
-    vscode.lm.registerTool('bastion_listSessions', {
-      invoke: async () => {
-        const output = await sessionApi.listSessions()
-        return new vscode.LanguageModelToolResult([new vscode.LanguageModelTextPart(output)])
-      }
-    }),
-    vscode.lm.registerTool('bastion_tail', {
-      // 只读：不弹确认（和 MCP 侧的 readOnlyHint 一致）
-      invoke: async (options) => {
-        const input = options.input as { terminal?: string; lines?: number }
-        const output = await sessionApi.tail(input)
-        return new vscode.LanguageModelToolResult([new vscode.LanguageModelTextPart(output)])
-      }
-    }),
-    vscode.lm.registerTool('bastion_push', {
-      prepareInvocation: (options) => {
-        const input = options.input as { localPath?: string; remoteDir?: string }
-        return {
-          invocationMessage: '上传文件到远端',
-          confirmationMessages: {
-            title: 'BastionShell 上传文件',
-            message: new vscode.MarkdownString(
-              `上传本机文件到远端：\n- 本机：\`${input.localPath ?? ''}\`\n- 远端目录：\`${input.remoteDir || '（会话当前目录）'}\``
-            )
-          }
-        }
-      },
-      invoke: async (options) => {
-        const input = options.input as { localPath?: string; remoteDir?: string; terminal?: string }
-        const output = await sessionApi.push(input)
-        return new vscode.LanguageModelToolResult([new vscode.LanguageModelTextPart(output)])
-      }
-    }),
-    vscode.lm.registerTool('bastion_pull', {
-      prepareInvocation: (options) => {
-        const input = options.input as { remotePath?: string; localDir?: string }
-        return {
-          invocationMessage: '从远端下载文件',
-          confirmationMessages: {
-            title: 'BastionShell 下载文件',
-            message: new vscode.MarkdownString(
-              `把远端文件拉回本机：\n- 远端：\`${input.remotePath ?? ''}\`\n- 本机目录：\`${input.localDir || '（工作区 .bastion-downloads/）'}\``
-            )
-          }
-        }
-      },
-      invoke: async (options) => {
-        const input = options.input as { remotePath?: string; localDir?: string; terminal?: string }
-        const output = await sessionApi.pull(input)
-        return new vscode.LanguageModelToolResult([new vscode.LanguageModelTextPart(output)])
-      }
-    }),
-    vscode.lm.registerTool('bastion_listProfiles', {
-      invoke: async () => {
-        const output = await sessionApi.listProfiles()
-        return new vscode.LanguageModelToolResult([new vscode.LanguageModelTextPart(output)])
-      }
-    }),
-    vscode.lm.registerTool('bastion_habits', {
-      prepareInvocation: (options) => {
-        const input = options.input as { action?: string; profile?: string; habit?: string; privilege?: string }
-        const action = input.action ?? 'read'
-        if (action === 'read') return { invocationMessage: '读取 BastionShell 个人习惯' }
-        const who = input.profile?.trim() || '全局'
-        return {
-          invocationMessage: action === 'remember' ? '记录个人习惯' : '设置提权习惯',
-          confirmationMessages: {
-            title: 'BastionShell 更新个人习惯',
-            message: new vscode.MarkdownString(
-              action === 'remember'
-                ? `把这条习惯记下来，以后不再重复问：\n\n> ${input.habit ?? ''}\n\n作用范围：${who}`
-                : `把提权习惯设为 \`${input.privilege ?? ''}\`\n\n作用范围：${who}`
-            )
-          }
-        }
-      },
-      invoke: async (options) => {
-        const input = options.input as { action?: string; profile?: string; habit?: string; privilege?: string }
-        const text = await sessionApi.habits(input)
-        return new vscode.LanguageModelToolResult([new vscode.LanguageModelTextPart(text)])
-      }
     })
   )
 

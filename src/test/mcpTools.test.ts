@@ -33,18 +33,25 @@ function fakeApi(over: Partial<McpSessionApi> = {}): McpSessionApi {
   }
 }
 
-test('MCP 工具包含全部语言模型工具，名字不许分叉（MCP 可以多出只在 MCP 侧有意义的东西）', () => {
-  const lmNames = pkg.contributes.languageModelTools.map((t) => t.name).sort()
-  const mcpNames = MCP_TOOL_DEFS.map((t) => t.name).sort()
-  for (const n of lmNames) {
-    assert.ok(mcpNames.includes(n), `语言模型工具有 ${n}，MCP 侧也必须一模一样地有（不许改名）`)
-  }
-  // MCP 侧多出来的只有端点自检这类「只在 MCP 侧才有意义」的工具
-  const extra = mcpNames.filter((n) => !lmNames.includes(n))
+test('MCP 是唯一入口：工具集合就是这 13 个（Copilot 直连那套已删除）', () => {
   assert.deepEqual(
-    extra,
-    ['bastion_cancel', 'bastion_health', 'bastion_job', 'bastion_use', 'bastion_wait'],
-    '多出来的工具必须是刻意加的，不能是随手写的（wait/job/cancel 是执行协议 P0 的一组）'
+    MCP_TOOL_DEFS.map((t) => t.name).sort(),
+    [
+      'bastion_cancel',
+      'bastion_connect',
+      'bastion_exec',
+      'bastion_habits',
+      'bastion_health',
+      'bastion_job',
+      'bastion_listProfiles',
+      'bastion_listSessions',
+      'bastion_pull',
+      'bastion_push',
+      'bastion_tail',
+      'bastion_use',
+      'bastion_wait'
+    ],
+    '增删工具要同步改这里、docs/cli.md 与 README'
   )
 })
 

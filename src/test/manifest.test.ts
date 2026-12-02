@@ -116,15 +116,13 @@ test('右键菜单不再用旧的分组名（1_connect —— 顺序会乱）', 
   assert.deepEqual(stale, [], '应使用 1_主操作 / 2_编辑 / 3_删除 这套分组')
 })
 
-test('语言模型工具：名字唯一，且都在 extension.ts 里注册了 handler', () => {
-  const tools: Array<{ name: string }> = pkg.contributes.languageModelTools ?? []
-  assert.ok(tools.length >= 5)
-  const names = tools.map((t) => t.name)
-  assert.equal(new Set(names).size, names.length, '工具名不能重复')
-  for (const n of names) {
-    assert.match(extSrc, new RegExp(`registerTool\\(\\s*'${n}'`), `工具 ${n} 没有注册 handler`)
-    assert.ok(activationEvents.includes(`onLanguageModelTool:${n}`), `工具 ${n} 缺 activationEvents`)
-  }
+test('语言模型工具已删除：Copilot 改走 MCP（MCP 定义提供者不能丢）', () => {
+  const lm = (pkg.contributes as Record<string, unknown>).languageModelTools as unknown[] | undefined
+  assert.equal(lm, undefined, 'vscode.lm.registerTool 那套已删；Copilot 走 MCP')
+  const stale = activationEvents.filter((e) => String(e).startsWith('onLanguageModelTool:'))
+  assert.deepEqual(stale, [], '遗留的 activationEvents 要清掉')
+  const providers = pkg.contributes.mcpServerDefinitionProviders as Array<{ id: string }>
+  assert.ok(Array.isArray(providers) && providers.length > 0, 'MCP 定义提供者不能丢，否则 Copilot 没入口')
 })
 
 test('jsonValidation 指向的 schema 文件真的存在（路径错 = 任务文件没有提示）', () => {

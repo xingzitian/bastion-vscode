@@ -93,12 +93,14 @@
 - 绑定已失效：
   `绑定 A 指向的会话 s-7f3a 已经不在了（可能被关闭）。先 bastion_listSessions 重新选一条。`
 
-### 6.1 一处刻意的例外：VS Code 内的 Copilot 直连
+### 6.1 说明：`allowActiveFallback`（保留能力，当前无调用方）
 
-`vscode.lm` 注册的语言模型工具没有"客户端身份"，而且**人就坐在 VS Code 前面** —— 它保留旧行为
-（没绑定时回退到活动终端），否则"手动连上机器、再让 Copilot 跑一条命令"这种最常见的用法会被卡死。
-MCP 的外部客户端一律严格：带 `X-BastionShell-Client` 的各自隔离，不带的归 `default`（多绑定即拒绝）。
-这条例外写在代码里（`allowActiveFallback`），不要顺手删掉。
+以前 VS Code 的「语言模型工具」（Copilot 直连）没有客户端身份，而且人就坐在编辑器前面，
+所以它保留旧行为：没绑定时回退到活动终端。`allowActiveFallback` 这个开关就是为它加的。
+
+**2026-12-02 那套工具已删除**，Copilot 改走 MCP —— MCP 一侧一律严格（带 `X-BastionShell-Client` 的各自隔离，
+不带的归 `default`，多绑定即拒绝）。开关代码保留（`aiBridge` 内部使用，默认 false），没有外部调用方再传 true。
+
 ## 7. 显式不做（本阶段）
 
 - 不改认证/连接/认证重试/端口转发/文件传输语义；

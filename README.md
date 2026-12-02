@@ -902,13 +902,15 @@ modern（带 `_meta` 版本 / 版本头） | 结果带 `resultType:"complete"`�
 堡垒机的 MFA 无法自动输入，是 AI 与服务器交互的最大障碍。本扩展用「一次认证 + 连接复用」解决它：
 **密码和动态码始终由你在终端里手动输入，AI 拿到的只是「一条已经登录好的会话」的句柄。**
 
-同一批工具（下表）有**三条**给 AI 用的路，按助手支持什么来选：
+同一批工具（下表）有**两条**给 AI 用的路：
 
 | AI 助手 | 走哪条路 | 你要做什么 |
 |---|---|---|
-| **Copilot（agent 模式）** | ① 语言模型工具（`contributes.languageModelTools`） | 什么都不用做 |
-| **任何支持 MCP 的助手**（Copilot / Cursor / Windsurf / Cline / Roo / Continue / CodeBuddy / 通义灵码 / Trae / Claude Code…） | ② **MCP 服务**（推荐，跨助手） | VS Code 里零配置；外部客户端运行一次「BastionShell: 查看 MCP 端点」复制配置 |
-| 只能读写文件、既不支持 LM 工具也不支持 MCP 的 | ③ 文件桥（`bastion-command.txt` → `bastion-last-output.txt`） | 让 AI 把命令写进文件 |
+| **任何支持 MCP 的助手**（Copilot / Cursor / Windsurf / Cline / Roo / Continue / CodeBuddy / 通义灵码 / Trae / Claude Code…） | ① **MCP 服务**（推荐，跨助手） | VS Code 里零配置（扩展用 MCP 定义提供者自动注册）；外部客户端运行一次「BastionShell: 查看 MCP 端点」复制配置 |
+| 只能读写文件、既不支持 MCP 也不支持 LM 工具的 | ② 文件桥（`bastion-command.txt` → `bastion-last-output.txt`） | 让 AI 把命令写进文件 |
+
+> 2026-12-02：原来的「语言模型工具」（`contributes.languageModelTools`，Copilot agent 模式直连）
+> **已删除** —— Copilot 和其它助手一样走 MCP，工具与行为完全不变（13 个工具）。
 
 | 工具 | 作用 | 只读 |
 |---|---|---|
@@ -1156,7 +1158,7 @@ npm run package     # 编译 + 打包 vsix
 
 | 文件 | 职责 |
 |---|---|
-| `extension.ts` | 只做**装配**：建视图、注册命令与语言模型工具、挂文件监听 |
+| `extension.ts` | 只做**装配**：建视图、注册命令、挂文件监听，并把会话能力通过 MCP 暴露出去 |
 | `state.ts` | 共享状态。其它模块只能通过 `setXxx()` 改，grep setter 就能查到谁改了状态 |
 | `slots.ts` | 状态栏各槽位刷什么（会话概览 / 只读 / 覆盖方式 / 端口转发） |
 | `status.ts` | 状态栏槽位底座 + 格式化函数（字节 / 时长 / 速率 / 进度条） |
@@ -1172,8 +1174,8 @@ npm run package     # 编译 + 打包 vsix
 | `danger.ts` | 高危命令识别（纯函数，可测） |
 | `habits.ts` | 个人习惯（提权方式 / 常用目录 / 口头笔记） |
 | `quickCommands.ts` / `forward.ts` | 快捷命令、端口转发的数据层与树视图 |
-| `aiBridge.ts` | AI 桥接：`bastion_exec` 等语言模型工具的后端 |
-| `aiSessionApi.ts` | 会话能力的**唯一实现**：语言模型工具和 MCP 工具共用它（拦高危命令、提权习惯等不会分叉） |
+| `aiBridge.ts` | AI 桥接：`bastion_exec` 等 MCP 工具的后端 |
+| `aiSessionApi.ts` | 会话能力的**唯一实现**（MCP 工具都走它：拦高危命令、提权习惯等不会分叉） |
 | `mcpTools.ts` / `mcpServer.ts` | MCP：工具定义与分发 / JSON-RPC + Streamable HTTP 端点（都不依赖 vscode，可单独测） |
 | `mcpRegister.ts` | 把 MCP 端点注册给 VS Code（`registerMcpServerDefinitionProvider`）+ token/端口持久化 |
 | `aiChat.ts` | 把终端选中内容 / 最近输出发给 AI 聊天 |
