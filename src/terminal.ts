@@ -1306,8 +1306,10 @@ export class BastionTerminal implements vscode.Pseudoterminal {
 
   /** 关闭本 shell（只关通道，不动共享连接；连接留给连接池复用） */
   private finish(exitCode: number, message?: string): void {
-    // 先停倒计时：放在 closed 闸门**之前** —— 重复关闭/先失败后关闭也一定要清掉状态栏
-    forceStopMfaCountdown();
+    // 先减一个"MFA 等待"：放在 closed 闸门**之前** —— 重复关闭/先失败后关闭也一定要记账。
+    // 这里只减一个（不用 force）：别的终端可能还在等动态码，别把它的倒计时也关了；
+    // "关掉最后一个终端"那种全局清理由 onDidCloseTerminal 里的 forceStopMfaCountdown 负责。
+    stopMfaCountdown();
     if (this.closed) return;
     this.closed = true;
     // 会话没了就别再当广播目标：否则底栏台数会虚高，还会留着一堆已死对象
