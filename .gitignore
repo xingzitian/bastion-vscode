@@ -31,3 +31,6 @@ downloads/
 
 # npm pack 产物
 *.tgz
+
+# macOS 系统认证小工具：构建产物不进 git（需要 macOS 才能构建与验证）
+native/bastion-auth

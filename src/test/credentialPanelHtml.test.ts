@@ -26,7 +26,8 @@ const model: CredentialsModel = {
     }
   ],
   orphans: [{ key: '中转2', owners: ['vscode'], kinds: ['密码'], updatedAt: '2026-11-20T00:00:00.000Z' }],
-  indexFile: 'C:\\Users\\me\\.bastionshell\\credentials.json'
+  indexFile: 'C:\\Users\\me\\.bastionshell\\credentials.json',
+  authHint: '验证方式：Windows Hello —— 查看或修改凭据前会先要一次本人确认。'
 }
 
 test('每个档案一行，名字/目标/认证方式都在', () => {
@@ -73,7 +74,8 @@ test('恶意/特殊字符被转义（不能把面板打坏）', () => {
       }
     ],
     orphans: [],
-    indexFile: ''
+    indexFile: '',
+    authHint: '验证方式：本地 PIN（这台机器没有可用的系统认证：设备不存在）。'
   }
   const html = buildCredentialsHtml('vscode-webview://test', nasty)
   assert.ok(!html.includes('<img src=x'), '尖括号必须转义')
@@ -89,7 +91,7 @@ test('CSP 里只允许带 nonce 的脚本（不许 inline）', () => {
 })
 
 test('空档案表也有说明，不是一片空白', () => {
-  const html = buildCredentialsHtml('vscode-webview://test', { rows: [], orphans: [], indexFile: 'x' })
+  const html = buildCredentialsHtml('vscode-webview://test', { rows: [], orphans: [], indexFile: 'x', authHint: '验证方式：本地 PIN。' })
   assert.ok(html.includes('还没有档案'))
   assert.ok(html.includes('没有孤儿凭据'))
 })
@@ -97,4 +99,11 @@ test('空档案表也有说明，不是一片空白', () => {
 test('说明里必须写清"不显示明文，点查看才出现一次"', () => {
   const html = buildCredentialsHtml('vscode-webview://test', model)
   assert.ok(/不显示明文/.test(html))
+})
+
+test('面板顶部要写清"这次会用哪种方式验本人"（系统认证 / 本地 PIN）', () => {
+  const a = buildCredentialsHtml('vscode-webview://test', { ...model, authHint: '验证方式：Windows Hello（PIN / 指纹 / 人脸）' })
+  assert.ok(a.includes('验证方式：Windows Hello'), '有系统认证时要写出来')
+  const b = buildCredentialsHtml('vscode-webview://test', { ...model, authHint: '验证方式：本地 PIN（这台机器没有可用的系统认证）' })
+  assert.ok(b.includes('本地 PIN'), '没有系统认证时要说明会用 PIN')
 })

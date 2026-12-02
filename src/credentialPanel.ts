@@ -16,6 +16,8 @@ import * as vscode from 'vscode'
 import { getProfiles, saveProfiles, getPassword, savePassword, deletePassword, getPassphrase, savePassphrase, deletePassphrase } from './profiles'
 import type { ConnectionProfile } from './profiles'
 import { readIndex, dropKey, credentialIndexPath, type CredentialEntry } from './core/credentialIndex'
+import { checkSystemAuth, requestSystemAuth, type SystemAuthCheck } from './core/systemAuth'
+import { hasPin, setPin, verifyPin, isUnlocked, lockNow } from './core/vaultLock'
 import { log } from './log'
 import { ensureConnection } from './sessions'
 import { manager } from './state'
@@ -46,6 +48,8 @@ export interface CredentialsModel {
   rows: CredentialRow[]
   orphans: OrphanRow[]
   indexFile: string
+  /** 这次会用哪种方式验本人（系统认证 / 本地 PIN） */
+  authHint: string
 }
 
 function esc(s: string): string {
@@ -134,6 +138,7 @@ export function buildCredentialsHtml(cspSource: string, model: CredentialsModel)
 </head>
 <body>
 <h2>凭据（本机）</h2>
+<div class="muted">${esc(model.authHint)}</div>
 <div class="muted">密码与口令都是加密保存的：扩展存在 VS Code 钥匙串，桌面存在 Windows DPAPI。
 这里只合并显示"有没有、存在哪、什么时候存的"，**不显示明文**（点「查看」才会在输入框里出现一次）。</div>
 <table>
@@ -173,6 +178,59 @@ ${orphans || '<tr><td colspan="3" class="empty">没有孤儿凭据。</td></tr>'
 export class CredentialPanel {
   public static current: CredentialPanel | undefined
   private panel: vscode.WebviewPanel
+  /** 这台机器的系统认证能力（每张面板查一次就够） */
+  private authCheck: SystemAuthCheck | undefined
+
+  /**
+   * 动手之前先验一次本人。
+   *
+   * 顺序：系统认证（Windows Hello / Touch ID）→ 不可用才用本地 PIN。
+   * 用户在系统弹窗里**主动取消**时直接拒绝，不偷偷降级成 PIN ——
+   * 否则会让人以为"系统认证被绕过了"。
+   */
+  private async ensureVerified(what: string): Promise<boolean> {
+    if (isUnlocked()) return true
+    if (!this.authCheck) this.authCheck = await checkSystemAuth(this.ctx.extensionPath)
+    if (this.authCheck.available) {
+      const r = await requestSystemAuth(this.ctx.extensionPath, what, this.authCheck.kind)
+      if (r.ok) return true
+      if (/取消/.test(r.reason ?? '')) {
+        void vscode.window.showWarningMessage(r.reason ?? '已取消验证')
+        return false
+      }
+      log(`系统认证没通过（${r.reason ?? '未知'}），改用本地 PIN`)
+    }
+    // 兜底：本地 PIN（只存哈希，见 core/vaultLock）
+    if (!hasPin()) {
+      const p1 = await vscode.window.showInputBox({
+        prompt: `这台机器没有可用的系统认证。设一个本地 PIN（≥4 位，只存哈希）—— 以后${what}时用它确认`,
+        password: true,
+        ignoreFocusOut: true
+      })
+      if (p1 === undefined || p1 === '') return false
+      const p2 = await vscode.window.showInputBox({ prompt: '再输入一次 PIN', password: true, ignoreFocusOut: true })
+      if (p2 !== p1) {
+        void vscode.window.showErrorMessage('两次 PIN 不一致，没有保存')
+        return false
+      }
+      try {
+        setPin(p1)
+      } catch (e) {
+        void vscode.window.showErrorMessage((e as Error).message)
+        return false
+      }
+      log('已设置本地 PIN（只看哈希，不含 PIN 本身）')
+      return true
+    }
+    const pin = await vscode.window.showInputBox({ prompt: `${what}：输入本地 PIN`, password: true, ignoreFocusOut: true })
+    if (pin === undefined) return false
+    const v = verifyPin(pin)
+    if (!v.ok) {
+      void vscode.window.showErrorMessage(v.reason ?? 'PIN 不对')
+      return false
+    }
+    return true
+  }
 
   static show(ctx: vscode.ExtensionContext): CredentialPanel {
     if (CredentialPanel.current) {
@@ -196,6 +254,7 @@ export class CredentialPanel {
     this.panel = panel
     panel.onDidDispose(() => {
       CredentialPanel.current = undefined
+      lockNow() // 关掉面板就重新上锁（下次打开还要再验）
     })
     panel.webview.onDidReceiveMessage((msg: { type?: string; name?: string }) => void this.onMessage(msg))
     void this.refresh()
@@ -232,7 +291,11 @@ export class CredentialPanel {
         updatedAt: mine.map((e) => e.updatedAt).sort().pop() ?? ''
       }
     })
-    return { rows, orphans, indexFile: credentialIndexPath() }
+    if (!this.authCheck) this.authCheck = await checkSystemAuth(this.ctx.extensionPath)
+    const authHint = this.authCheck.available
+      ? `验证方式：${this.authCheck.kind === 'windows-hello' ? 'Windows Hello（PIN / 指纹 / 人脸）' : 'Touch ID'} —— 查看或修改凭据前会先要一次本人确认。`
+      : `验证方式：本地 PIN（这台机器没有可用的系统认证：${this.authCheck.reason ?? '未知'}）。`
+    return { rows, orphans, indexFile: credentialIndexPath(), authHint }
   }
 
   private findProfile(name: string): ConnectionProfile | undefined {
@@ -243,6 +306,13 @@ export class CredentialPanel {
     const name = (msg.name ?? '').trim()
     if (!name) return
     try {
+      // 动凭据之前先验本人。看列表（元数据）不验；「测试连接」也不验（它不读出任何密码）。
+      const needsVerify = ['setPassword', 'revealPassword', 'deletePassword', 'setPassphrase', 'deletePassphrase', 'switchAuth', 'dropOrphan']
+      if (needsVerify.includes(msg.type ?? '')) {
+        const what =
+          msg.type === 'revealPassword' ? `查看「${name}」的密码` : msg.type === 'switchAuth' ? `改「${name}」的认证方式` : `修改「${name}」的凭据`
+        if (!(await this.ensureVerified(what))) return
+      }
       switch (msg.type) {
         case 'setPassword': {
           const p = await vscode.window.showInputBox({

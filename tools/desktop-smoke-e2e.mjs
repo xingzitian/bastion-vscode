@@ -139,6 +139,13 @@ try {
   if (crJson && !/"value"|"secret"/.test(JSON.stringify(crJson))) ok('凭据接口不带明文/密文')
   else bad('凭据接口', '响应里出现了 value/secret 字段')
 
+  // ⑤ 验本人（只查可用性：CheckAvailabilityAsync 不会弹窗；POST 会弹 Hello，冒烟里不触发）
+  const vr = await fetch('http://127.0.0.1:18090/api/verify-user')
+  const vrJson = vr.ok ? await vr.json() : null
+  if (vrJson && typeof vrJson.available === 'boolean' && typeof vrJson.kind === 'string')
+    ok('验本人：可用性查询', `kind=${vrJson.kind} hasPin=${vrJson.hasPin}${vrJson.reason ? ' · ' + String(vrJson.reason).slice(0, 40) : ''}`)
+  else bad('验本人可用性', `status=${vr.status} ${JSON.stringify(vrJson).slice(0, 160)}`)
+
   // 真机终端
   const t = await termEcho()
   if (t.ok) ok('⚡ 真机终端（xzt）回显 term-core-ok', `${t.bytes} 字节`)

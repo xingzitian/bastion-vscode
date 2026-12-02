@@ -249,7 +249,9 @@ export async function startUiServer(opts: UiServerOptions = {}): Promise<UiServe
       '/api/shell',
       '/api/profiles',
       // 凭据弹窗的数据（档案 × 凭据 × 孤儿）：DPAPI 那半边只有 Go 知道，清单是两边共写的
-      '/api/credentials'
+      '/api/credentials',
+      // 查看/改凭据前的本人验证（Windows Hello / 本地 PIN）：只有 Go 能调 WinRT
+      '/api/verify-user'
     ]
     if (proxied.some((p) => url.pathname === p || url.pathname.startsWith(p + '/'))) {
       if (!opts.proxyBase) {

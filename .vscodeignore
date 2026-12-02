@@ -13,3 +13,8 @@ node_modules/**/test/**
 node_modules/**/examples/**
 node_modules/**/*.md
 RELEASE-*.md
+
+# 只保留 native/ 里构建好的 bastion-auth；源码与构建脚本不进扩展包
+native/*.swift
+native/*.sh
+native/*.md

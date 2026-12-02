@@ -93,13 +93,33 @@ function dedupe(entries: CredentialEntry[]): CredentialEntry[] {
 /** 写清单（先写临时文件再改名：中途崩了也不会留半个文件） */
 function writeIndex(entries: CredentialEntry[]): void {
   const file = credentialIndexPath()
+  const body = JSON.stringify({ version: 1, entries: dedupe(entries) }, null, 2) + '\n'
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true })
     const tmp = `${file}.tmp-${process.pid}`
-    fs.writeFileSync(tmp, JSON.stringify({ version: 1, entries: dedupe(entries) }, null, 2) + '\n', 'utf8')
-    fs.renameSync(tmp, file)
+    fs.writeFileSync(tmp, body, 'utf8')
+    // Windows 上 rename 偶尔会被杀毒/索引服务占住（EPERM/EBUSY）——重试几次，
+    // 再不行就退成直接覆盖写：宁可短暂地"不是原子"，也不能让"删了却没删掉"。
+    for (let i = 0; i < 5; i++) {
+      try {
+        fs.renameSync(tmp, file)
+        return
+      } catch {
+        /* retry */
+      }
+    }
+    fs.copyFileSync(tmp, file)
+    try {
+      fs.unlinkSync(tmp)
+    } catch {
+      /* ignore */
+    }
   } catch {
-    /* 清单写不进去不该影响存密码本身：靠读的时候容错 */
+    try {
+      fs.writeFileSync(file, body, 'utf8')
+    } catch {
+      /* 清单写不进去不该影响存密码本身：靠读的时候容错 */
+    }
   }
 }
 
