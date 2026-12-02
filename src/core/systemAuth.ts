@@ -439,12 +439,28 @@ export async function requestSystemAuth(extensionPath: string, reason: string, k
     return await new Promise((resolve) => {
       const ps = spawn(helper.path, ['--reason', why], { windowsHide: true })
       let out = ''
+      let settled = false
+      const done = (r: SystemAuthResult): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(r)
+      }
+      // helper 自己 180 秒超时；这里再兜一层，免得面板无限挂着
+      const timer = setTimeout(() => {
+        try {
+          ps.kill()
+        } catch {
+          /* ignore */
+        }
+        done({ ok: false, reason: '系统认证超时（没有响应）' })
+      }, 150_000)
       ps.stdout.on('data', (d: Buffer) => (out += d.toString('utf8')))
       ps.stderr.on('data', (d: Buffer) => (out += d.toString('utf8')))
-      ps.on('error', () => resolve({ ok: false, reason: 'Touch ID 组件不在（native/bastion-auth）' }))
+      ps.on('error', () => done({ ok: false, reason: 'Touch ID 组件不在（native/bastion-auth）' }))
       ps.on('close', (code) => {
-        if (code === 0) resolve({ ok: true })
-        else resolve({ ok: false, reason: out.trim() || 'Touch ID 验证没有通过' })
+        if (code === 0) done({ ok: true })
+        else done({ ok: false, reason: out.trim() || 'Touch ID 验证没有通过' })
       })
     })
   }
