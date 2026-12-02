@@ -18,12 +18,15 @@
 > 商店：<https://marketplace.visualstudio.com/items?itemName=xingzitian.bastion-vscode> ·
 > 问题反馈：<https://github.com/xingzitian/bastion-vscode/issues>
 >
-> ⚠️ **本扩展是功能最全的版本。** 同一个产品的桌面版（Wails 原生窗口，
-> <https://github.com/xingzitian/bastion-shell>）是**另一套独立实现**（Go + React）：
-> 它已经有了会话登记表、命令执行引擎、MCP 出口（12 个工具，含**传文件**与**连新机器**）、高危拦截与个人习惯，
-> 并且**菜单规则 / 高危规则 / 个人习惯三个文件与本扩展读的是同一份**（`~/.bastionshell/*.jsonc`）；
-> 协议上已跟到 2026-07-28（discover / Tasks / MRTR / 作业日志落本机），但**没有部署报告**。
-> 两边到底各有什么，见 **[两个版本的能力对照](docs/two-flavors.md)**。
+> ⚠️ **同一个产品有两个外壳。** 桌面版（Wails 原生窗口，
+> <https://github.com/xingzitian/bastion-shell>）现在是「Go 壳 + 同一份内核」：
+> 窗口里的终端 / MCP / 上传 / 转发都由内置的 CLI 宿主（本仓库的 `src/cli` + `src/core`）提供，
+> 所以两边的 **MCP 工具是同一份实现（13 个）**、**共享文件是同一份**
+> （`~/.bastionshell/*.jsonc`、`credentials.json`，`vault-lock.json`）。
+> 差别只在**交互形态**：本扩展用 VS Code 内置终端与视图，桌面版用 WebView2 窗口；
+> 部署报告 / rsync 同步 / 端口转发面板这些**只有扩展有**。
+>
+> 对照表见 **[两个版本的能力对照](docs/two-flavors.md)**（那份文档的"两套独立实现"结论已过时，顶部有说明）。
 
 站在 VS Code 的肩膀上的堡垒机终端：**一次 MFA 认证 + 连接复用**，之后多开会话、批量部署、文件上传都免二次认证。
 
@@ -88,8 +91,38 @@ bastionshell run xzt --exec "systemctl status nginx"
 - **只读模式**：一键把会话切成「只看不敲」，生产环境防手滑。
 - **广播输入**：勾几台会话，之后在**任意一个**会话里敲的命令会同时发给它们 —— 同一个改动要在几台机器上各敲一遍时用（开着时底栏有警告色的「广播」格子，忘记关是危险的，所以必须看得见）。
 - **个人习惯**：把「你在这台机器上怎么干活」记成文件（提权方式 / 常用目录 / 口头习惯），AI 读一次就不再重复问你。
+- **凭据管理**（`BastionShell: 凭据管理`）：每个档案的密码 / 私钥口令**存没存、存在哪边、什么时候存的**一表看完；
+  可设置 / 替换 / 查看 / 删除 / 测试连接，还能清掉改名留下的**孤儿凭据**、一键切换认证方式。详见 [凭据管理](#凭据管理密码--私钥口令)。
+- **查看密码先验本人**：Windows 弹 Windows Hello（PIN / 指纹 / 人脸），macOS 走 Touch ID，都没有就用**本地 PIN**
+  （只存哈希）。看"有没有"不需要，**看明文或改密码才要**。
 - **选中内容一键发给 AI**：终端里选中文字后按键直接送进 AI 聊天，和编辑器里选代码发给 AI 一个手感。
-- **AI 桥接**：`bastion.exec` 命令让运行在 VS Code 里的 AI 插件能在服务器上执行命令（详见下文）。
+- **AI 桥接**：一条 **MCP 服务**（13 个工具）把"你已经认证好的会话"交给 AI —— Copilot / Cursor / Claude Code 等通用。
+
+## 凭据管理（密码 / 私钥口令）
+
+命令面板 →「**BastionShell: 凭据管理**」。它不是"再存一份密码"，而是把**本来就在两个地方各存着的**凭据
+（扩展的 VS Code 钥匙串、桌面版的 Windows DPAPI）合成一张表，让你看得见、改得动：
+
+| 列 | 说明 |
+|---|---|
+| 档案 | 名字 + `用户名@主机:端口` + 认证方式 |
+| 密码 / 私钥口令 | **已存 / 未存**、**存在哪边**（扩展 / 桌面 / 两边都有）、**什么时候存的** |
+| 操作 | 设置 / 替换、查看（明文只在输入框里出现一次）、删除、测试连接、改用密钥/密码认证 |
+
+底部一区是 **孤儿凭据**：档案改名或删除后留下、界面上再也看不见的那些 —— 这里能看到并清掉。
+（改名不会被当成删除：保存档案时会按 `host/port/用户名/私钥路径` 判断是不是同一台机器，密码自动跟着搬走；
+同一台机器配了多条、分不清时会**不动**，留着给你决定。）
+
+**查看或修改要先验本人**：Windows 弹 Windows Hello（PIN / 指纹 / 人脸），macOS 走 Touch ID，
+两者都没有就用**本地 PIN** —— 首次点击会引导你设一个，**只存 scrypt 哈希**（`~/.bastionshell/vault-lock.json`），
+连续错 5 次冷却 30 秒，验过之后 5 分钟内不再问，关掉面板即重新上锁。
+
+> **边界**：这是**门禁**，不是加密层 —— 密码仍由系统钥匙串/DPAPI 保护，以你身份运行的程序照样能读。
+> 它挡的是"坐到你这台电脑前的人点开面板看明文"。
+
+**忘了 PIN 怎么办**：删掉 `~/.bastionshell/vault-lock.json` 再打开面板，会重新让你设一个
+（已保存的密码不受影响）。**macOS 的 Touch ID** 需要一个随扩展打包的小工具
+（`native/bastion-auth`，源码与构建脚本在仓库 `native/`）；没有它时自动回落本地 PIN，不会假装有。
 
 ## 状态栏
 
@@ -104,7 +137,7 @@ bastionshell run xzt --exec "systemctl status nginx"
 | `$(radio-tower) 转发 2 条` | 有隧道在跑。**悬停**列出每条隧道的端口映射 | **打开端口转发视图**（不是停止！） |
 | `$(cloud-upload) ↑ 文件 43% · 1.2 MB/s · 剩 3s` | 传输进行中 | 打开传输历史 |
 | `$(sync~spin) 部署 3/8` | 部署 / 批量连接进行中 | — |
-| `$(key) MFA 剩余 23s ███████░░░` | 正在等 MFA 输入 | — |
+| `$(key) MFA 剩余 23s ●●●●●●○○` | 正在等 MFA 输入（圆点是剩余时间，只减不增；钥匙不会移动） | — |
 
 传输/部署结束时会在同一位置闪一条回执（成功 `$(check)`、失败 `$(error)` 且标红），几秒后自动消失。
 
@@ -659,6 +692,8 @@ ID | 名称                      | 地址          | 平台    | 组织     | �
 | `bastion.uploadToSession` | 上传文件到当前会话 |
 | `bastion.rsyncSyncToSession` | 用 rsync 增量同步文件/目录到当前会话（右键资源管理器；**实验性、默认关闭**，见上文） |
 | `bastion.showMcpInfo` | 查看/复制 MCP 端点（URL、token、给 VS Code 与其它 AI 客户端用的配置片段） |
+| `bastion.manageCredentials` | **凭据管理**：密码 / 私钥口令一览，设置 / 替换 / 查看 / 删除 / 测试连接 / 清孤儿 / 切认证方式 |
+| `bastion.forgetPassword` | 清除某个档案保存的凭据（也支持手输旧名字，清改名后留下的孤儿） |
 | `bastion.addDeployTask` / `runDeployTask` / `stopDeployTask` / `openLastDeployReport` / `batchRunDeployTasks` | 部署任务 新建 / 运行 / 停止 / 打开最近报告 / 批量执行 |
 | `bastion.addQuickCommand` / `sendQuickCommand` | 快捷命令 |
 | `bastion.addForwardRule` / `startForward` | 端口转发 |
@@ -907,7 +942,7 @@ modern（带 `_meta` 版本 / 版本头） | 结果带 `resultType:"complete"`�
 | AI 助手 | 走哪条路 | 你要做什么 |
 |---|---|---|
 | **任何支持 MCP 的助手**（Copilot / Cursor / Windsurf / Cline / Roo / Continue / CodeBuddy / 通义灵码 / Trae / Claude Code…） | ① **MCP 服务**（推荐，跨助手） | VS Code 里零配置（扩展用 MCP 定义提供者自动注册）；外部客户端运行一次「BastionShell: 查看 MCP 端点」复制配置 |
-| 只能读写文件、既不支持 MCP 也不支持 LM 工具的 | ② 文件桥（`bastion-command.txt` → `bastion-last-output.txt`） | 让 AI 把命令写进文件 |
+| 只能读写文件、不支持 MCP 的 | ② 文件桥（`bastion-command.txt` → `bastion-last-output.txt`） | 让 AI 把命令写进文件 |
 
 > 2026-12-02：原来的「语言模型工具」（`contributes.languageModelTools`，Copilot agent 模式直连）
 > **已删除** —— Copilot 和其它助手一样走 MCP，工具与行为完全不变（13 个工具）。
