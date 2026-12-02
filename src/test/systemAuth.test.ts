@@ -195,3 +195,19 @@ test('没有源码也没有二进制：给出可读原因（回落到本地 PIN 
   assert.ok('error' in r, '应当返回 error 而不是抛异常')
   assert.match(r.error, /Touch ID 组件|源码/, r.error)
 })
+
+test('预编译的 macOS helper 必须在仓库里，且是 universal Mach-O（被替换/漏提交都会红）', async () => {
+  const fs = require('node:fs')
+  const path = require('node:path')
+  const p = path.join(__dirname, '..', '..', 'native', 'bastion-auth')
+  assert.ok(fs.existsSync(p), 'native/bastion-auth 不在仓库里：macOS 用户就只能现场编译或回落 PIN')
+  const buf = fs.readFileSync(p)
+  assert.ok(buf.length > 50_000, `二进制太小（${buf.length} 字节），不像真的 Mach-O`)
+  const magic = buf.subarray(0, 4).toString('hex')
+  assert.ok(
+    magic === 'cafebabe' || magic === 'cffaedfe' || magic === 'cafebabf',
+    `不是 Mach-O 魔数（${magic}）：可能是 LFS 占位符或文本`
+  )
+  // universal（fat）二进制开头是 cafebabe/cafebabf；单架构是 feedface/feedfacf
+  assert.ok(['cafebabe', 'cafebabf'].includes(magic), `应当是 universal binary（实际 ${magic}）`)
+})

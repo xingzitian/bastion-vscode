@@ -40,10 +40,12 @@ Windows 上按可用性依次尝试：
 - **兜底**：**本地 PIN**：首次点击引导设置（≥4 位），只存 **scrypt 哈希 + 盐**
   （`~/.bastionshell/vault-lock.json`），连续错 5 次冷却 30 秒；验证通过 5 分钟内不再问，关掉面板即重新上锁。
 
-**macOS**：`LocalAuthentication`（Touch ID，失败回落登录密码），走 `native/bastion-auth`
-（源码与构建脚本在 `native/`）。**没有预编译二进制也能用**：首次使用时会找 `swiftc` 现场编译到
-`~/.bastionshell/native/bastion-auth` 并缓存；没有 Xcode 命令行工具就回落本地 PIN 并提示 `xcode-select --install`。
-（VS Code 扩展没有"安装时编译"，所以只可能是"发布时预编译"或"首次使用时编译"这一条。）
+**macOS**：`LocalAuthentication`（Touch ID，失败回落登录密码），走 `native/bastion-auth` ——
+**包里已经带了 universal binary**（arm64 + x86_64，ad-hoc 签名，真机编译出来的），装上即用；
+万一包里没有则首次使用时用 `swiftc` 现场编译到 `~/.bastionshell/native/bastion-auth`；
+SSH 会话里（没有图形桌面）会立刻拒绝并提示，不会干等。
+（VS Code 扩展没有"安装时编译"，所以只可能是"发布时预编译"或"首次使用时编译"。）
+**未验证**：认证面板在有图形会话的 Mac 桌面上实际长什么样 —— 只验证到编译、`--check`、SSH 快速拒绝。
 
 用户**主动取消**或**密码输错**时直接停下，不会偷偷换成 PIN 或另一种弹窗（否则像"系统认证被绕过"）。
 

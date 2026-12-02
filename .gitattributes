@@ -1,0 +1,2 @@
+# 预编译的 macOS helper 是二进制：别让 git 做换行转换，也别在 diff 里显示成文本
+native/bastion-auth binary -text -diff

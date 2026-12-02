@@ -32,5 +32,8 @@ downloads/
 # npm pack 产物
 *.tgz
 
-# macOS 系统认证小工具：构建产物不进 git（需要 macOS 才能构建与验证）
-native/bastion-auth
+# macOS 系统认证小工具：**预编译的二进制要进仓库**（否则新克隆的机器打包时缺文件，
+# macOS 用户就只能现场编译或回落本地 PIN）。构建方式见 native/build-mac.sh。
+# 构建产物不入库的只有编译中间物（如果有）。
+native/*-tmp
+native/.build/

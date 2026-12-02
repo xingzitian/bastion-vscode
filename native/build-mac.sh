@@ -4,9 +4,9 @@
 #   cd native && bash build-mac.sh
 #   → 产出 native/bastion-auth（arm64 + x86_64 的 universal binary，已 ad-hoc 签名）
 #
-# ⚠️ 这个二进制**不进 git**（见 .gitignore）：它是构建产物。
-# 发布 macOS 版时：在这台 Mac 上跑本脚本，然后 `git add -f native/bastion-auth` 提交
-# （或把文件拷回开发机放进同目录），扩展包就会带上它，用户装上即用、不需要 Xcode。
+# ⚠️ 这个二进制**要提交进仓库**（.gitignore 里已放行，.gitattributes 里标成 binary）：
+# 扩展包直接带它，macOS 用户装上即用、不需要 Xcode；没带时扩展才会用 swiftc 现场编译兜底。
+# 所以改了 bastion-auth.swift 之后，必须在 Mac 上重跑本脚本并把 native/bastion-auth 一起提交。
 set -euo pipefail
 cd "$(dirname "$0")"
 

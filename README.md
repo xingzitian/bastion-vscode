@@ -131,16 +131,21 @@ bastionshell run xzt --exec "systemctl status nginx"
 **忘了 PIN 怎么办**：删掉 `~/.bastionshell/vault-lock.json` 再打开面板，会重新让你设一个
 （已保存的密码不受影响）。
 
-**macOS 的 Touch ID** 需要一个小工具（`native/bastion-auth`），两种来源：
+**macOS 的 Touch ID** 需要一个小工具（`native/bastion-auth`），**扩展包里已经带了**：
 
-1. **包里带了预编译二进制** → 开箱即用。它必须在 Mac 上构建一次
-   （`cd native && bash build-mac.sh`，产物是 arm64 + x86_64 的 universal binary），或者用 CI 的 macOS runner 构建；
-2. **包里没带** → **首次使用时现场编译**：扩展找 `swiftc`（Xcode 命令行工具），编到
-   `~/.bastionshell/native/bastion-auth` 并缓存，之后直接复用。没有 Xcode 命令行工具就回落本地 PIN，
-   并明确提示 `xcode-select --install`。
+- 它是 **universal binary**（arm64 + x86_64，ad-hoc 签名），装上即用，不需要 Xcode；
+- 万一包里没有（比如自己改源码后忘了重编译），会**首次使用时现场编译**：找 `swiftc`，
+  编到 `~/.bastionshell/native/bastion-auth` 并缓存；连 Xcode 命令行工具都没有 → 回落本地 PIN 并提示 `xcode-select --install`；
+- **SSH 会话里弹不出系统认证面板**（macOS 的 security agent 只在图形会话里渲染），这种情况直接回落本地 PIN，
+  而且会立刻告诉你原因，不会干等。
+- 改了 `native/bastion-auth.swift` 必须在 Mac 上重跑 `native/build-mac.sh` 并把 `native/bastion-auth` 一起提交。
 
 > VS Code 扩展**没有"安装时编译"这一步**：vsix 只是解压，没有 postinstall 钩子。
 > 所以只有"发布时预编译打进去"和"首次使用时编译"两种做法，上面两条就是。
+
+> ⚠️ **诚实标注**：macOS 这条链路目前只验证到"能编译出 universal 二进制 / `--check` 正确识别 /
+> SSH 下快速拒绝"；**认证面板在有图形会话的 Mac 上到底长什么样，还没在真机桌面上验证过**。
+> 第一次在 Mac 桌面上点「查看」时如果没弹窗，请反馈（见 `native/bastion-auth.swift` 顶部注释里的排查方向）。
 
 ## 状态栏
 

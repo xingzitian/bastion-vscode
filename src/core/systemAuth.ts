@@ -177,7 +177,16 @@ export function findSwiftc(env: NodeJS.ProcessEnv = process.env): string | null 
  */
 export async function ensureMacHelper(extensionPath: string): Promise<{ path: string; note?: string } | { error: string }> {
   const hit = firstExisting(macHelperCandidates(extensionPath))
-  if (hit) return { path: hit }
+  if (hit) {
+    // ⚠️ 包里带的二进制是在 Windows 上打包的，zip 里没有可执行位 —— macOS 上 spawn 会 EACCES。
+    // 这里每次（幂等地）补一下 0755，失败也无所谓（可能本来就对）。
+    try {
+      fs.chmodSync(hit, 0o755)
+    } catch {
+      /* ignore */
+    }
+    return { path: hit }
+  }
 
   const src = path.join(extensionPath, 'native', 'bastion-auth.swift')
   if (!fs.existsSync(src)) {
