@@ -93,8 +93,8 @@ bastionshell run xzt --exec "systemctl status nginx"
 - **个人习惯**：把「你在这台机器上怎么干活」记成文件（提权方式 / 常用目录 / 口头习惯），AI 读一次就不再重复问你。
 - **凭据管理**（`BastionShell: 凭据管理`）：每个档案的密码 / 私钥口令**存没存、存在哪边、什么时候存的**一表看完；
   可设置 / 替换 / 查看 / 删除 / 测试连接，还能清掉改名留下的**孤儿凭据**、一键切换认证方式。详见 [凭据管理](#凭据管理密码--私钥口令)。
-- **查看密码先验本人**：Windows 弹 Windows Hello（PIN / 指纹 / 人脸），macOS 走 Touch ID，都没有就用**本地 PIN**
-  （只存哈希）。看"有没有"不需要，**看明文或改密码才要**。
+- **查看密码先验本人**：Windows 先弹 Windows Hello（PIN / 指纹 / 人脸），没配 Hello 就弹 **Windows 密码对话框**
+  （「Windows 安全中心」，输系统密码）；两者都不可用才用**本地 PIN**（只存哈希）。看"有没有"不需要，**看明文或改密码才要**。
 - **选中内容一键发给 AI**：终端里选中文字后按键直接送进 AI 聊天，和编辑器里选代码发给 AI 一个手感。
 - **AI 桥接**：一条 **MCP 服务**（13 个工具）把"你已经认证好的会话"交给 AI —— Copilot / Cursor / Claude Code 等通用。
 
@@ -113,9 +113,16 @@ bastionshell run xzt --exec "systemctl status nginx"
 （改名不会被当成删除：保存档案时会按 `host/port/用户名/私钥路径` 判断是不是同一台机器，密码自动跟着搬走；
 同一台机器配了多条、分不清时会**不动**，留着给你决定。）
 
-**查看或修改要先验本人**：Windows 弹 Windows Hello（PIN / 指纹 / 人脸），macOS 走 Touch ID，
-两者都没有就用**本地 PIN** —— 首次点击会引导你设一个，**只存 scrypt 哈希**（`~/.bastionshell/vault-lock.json`），
-连续错 5 次冷却 30 秒，验过之后 5 分钟内不再问，关掉面板即重新上锁。
+**查看或修改要先验本人**，Windows 上的顺序是：
+
+1. **Windows Hello**（PIN / 指纹 / 人脸）—— 配了 Hello 就弹它；
+2. 没配 Hello（服务器常见）→ 弹 **Windows 自己的凭据对话框**（标题「Windows 安全中心」，
+   和 Edge 查看密码时那种是同一类 UI）：输入 Windows 密码，用 `LogonUser` 校验；
+3. 账号没有密码 / 账号类型不支持校验（Microsoft 账号、Azure AD）→ 回落到**本地 PIN**：
+   首次点击引导你设一个，**只存 scrypt 哈希**（`~/.bastionshell/vault-lock.json`），
+   连续错 5 次冷却 30 秒，验过之后 5 分钟内不再问，关掉面板即重新上锁。
+
+**macOS** 走 Touch ID（`LocalAuthentication`，失败回落登录密码）。
 
 > **边界**：这是**门禁**，不是加密层 —— 密码仍由系统钥匙串/DPAPI 保护，以你身份运行的程序照样能读。
 > 它挡的是"坐到你这台电脑前的人点开面板看明文"。

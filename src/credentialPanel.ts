@@ -192,9 +192,14 @@ export class CredentialPanel {
     if (isUnlocked()) return true
     if (!this.authCheck) this.authCheck = await checkSystemAuth(this.ctx.extensionPath)
     if (this.authCheck.available) {
-      const r = await requestSystemAuth(this.ctx.extensionPath, what, this.authCheck.kind)
+      const r = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: `BastionShell：${what}（等待系统验证…）` },
+        async () => requestSystemAuth(this.ctx.extensionPath, what, this.authCheck!.kind)
+      )
       if (r.ok) return true
-      if (/取消/.test(r.reason ?? '')) {
+      // 用户主动取消、或者密码输错了：到此为止，**不要**偷偷换成 PIN
+      // （否则看起来像"系统认证被绕过"）。
+      if (/取消|密码不对/.test(r.reason ?? '')) {
         void vscode.window.showWarningMessage(r.reason ?? '已取消验证')
         return false
       }
@@ -292,8 +297,14 @@ export class CredentialPanel {
       }
     })
     if (!this.authCheck) this.authCheck = await checkSystemAuth(this.ctx.extensionPath)
+    const kindText =
+      this.authCheck.kind === 'windows-hello'
+        ? 'Windows Hello（PIN / 指纹 / 人脸）'
+        : this.authCheck.kind === 'windows-password'
+          ? 'Windows 密码（系统凭据对话框）'
+          : 'Touch ID'
     const authHint = this.authCheck.available
-      ? `验证方式：${this.authCheck.kind === 'windows-hello' ? 'Windows Hello（PIN / 指纹 / 人脸）' : 'Touch ID'} —— 查看或修改凭据前会先要一次本人确认。`
+      ? `验证方式：${kindText} —— 查看或修改凭据前会先要一次本人确认。`
       : `验证方式：本地 PIN（这台机器没有可用的系统认证：${this.authCheck.reason ?? '未知'}）。`
     return { rows, orphans, indexFile: credentialIndexPath(), authHint }
   }

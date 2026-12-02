@@ -132,3 +132,24 @@ test('验证通过 → 解锁态 5 分钟；lockNow 之后立刻失效', async (
   lock.lockNow()
   assert.equal(lock.isUnlocked(now), false, 'lockNow 后必须重新验')
 })
+
+// ── Windows 系统密码对话框（CredUI + LogonUser） ──
+
+test('密码对话框脚本：要真的调 CredUI / LogonUser，且不把提示语拼进脚本', async () => {
+  const { sys } = await mods()
+  const s = sys.buildWindowsPasswordAuthScript()
+  for (const k of ['CredUIPromptForWindowsCredentials', 'CredUnPackAuthenticationBuffer', 'LogonUser', 'CREDUIWIN_GENERIC', 'BASTION_RESULT=Verified']) {
+    assert.ok(s.includes(k), `脚本里缺少 ${k}`)
+  }
+  assert.ok(s.includes('$env:BASTION_AUTH_REASON'), '提示语必须走环境变量（不能拼进脚本）')
+  assert.ok(s.includes('BASTION_RESULT=WrongPassword'), '要能区分密码错')
+})
+
+test('LogonUser 失败码 → 人话（1327=账号没密码，要回落 PIN）', async () => {
+  const { sys } = await mods()
+  assert.equal(sys.parseLogonCode('LogonFailed:1327'), 1327)
+  assert.equal(sys.parseLogonCode('Verified'), 0)
+  assert.match(sys.logonFailureReason(1327), /没有密码/)
+  assert.match(sys.logonFailureReason(1326), /不对/)
+  assert.match(sys.logonFailureReason(9999), /9999/)
+})
