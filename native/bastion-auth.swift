@@ -16,6 +16,7 @@
 // 编译：见同目录 build-mac.sh（需要 macOS + Xcode 命令行工具；两台架构 lipo 成 universal）。
 
 import AppKit
+import CoreGraphics
 import Foundation
 import LocalAuthentication
 
@@ -26,6 +27,24 @@ func stderr(_ s: String) {
 // 让认证面板有地方挂：accessory = 不出现在 Dock，但可以显示系统对话框
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
+
+/// 这台进程有没有图形会话？
+///
+/// 认证面板由 security agent 渲染，必须挂在 Aqua 会话里。SSH 登录（或没人在桌面登录）
+/// 时没有 window server 权限，`evaluatePolicy` 会**一直等下去、什么都不弹** ——
+/// 与其让调用方干等，不如立刻说清楚"这里弹不出来"。
+///
+/// 用字面量取键（`CGSessionCopyCurrentDictionary` 返回的字典键就是这两个字符串），
+/// 避免不同 SDK 版本里常量的类型差异。
+func runningInGuiSession() -> Bool {
+    guard let info = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+    return (info["kCGSSessionOnConsoleKey"] as? Bool) ?? false
+}
+
+if !runningInGuiSession() {
+    stderr("当前没有图形会话（SSH / 没有人在桌面登录），系统认证面板弹不出来 —— 请在 Mac 桌面上用，或改用本地 PIN")
+    exit(2)
+}
 
 let args = CommandLine.arguments
 
