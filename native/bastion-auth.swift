@@ -44,9 +44,12 @@ if args.contains("--check") {
 let reason = argValue("--reason") ?? "确认是本人"
 
 func evaluate(_ policy: LAPolicy) -> Bool {
+    // 每次验证都用**新的** LAContext：同一个 context 验证失败/取消后再用，行为不可靠
+    let fresh = LAContext()
+    fresh.localizedFallbackTitle = "用登录密码"
     let sem = DispatchSemaphore(value: 0)
     var ok = false
-    ctx.evaluatePolicy(policy, localizedReason: reason) { success, err in
+    fresh.evaluatePolicy(policy, localizedReason: reason) { success, err in
         ok = success
         if let err = err {
             // 用户取消不算错误弹窗，只写一句原因
