@@ -117,7 +117,8 @@ bastionshell run xzt --exec "systemctl status nginx"
 
 1. **Windows Hello**（PIN / 指纹 / 人脸）—— 配了 Hello 就弹它；
 2. 没配 Hello（服务器常见）→ 弹 **Windows 自己的凭据对话框**（标题「Windows 安全中心」，
-   和 Edge 查看密码时那种是同一类 UI）：输入 Windows 密码，用 `LogonUser` 校验；
+   和 Edge 查看密码时那种是同一类 UI）：**用户名已经帮你填好**（当前 Windows 账号），只需输密码，
+   用 `LogonUser` 校验；
 3. 账号没有密码 / 账号类型不支持校验（Microsoft 账号、Azure AD）→ 回落到**本地 PIN**：
    首次点击引导你设一个，**只存 scrypt 哈希**（`~/.bastionshell/vault-lock.json`），
    连续错 5 次冷却 30 秒，验过之后 5 分钟内不再问，关掉面板即重新上锁。

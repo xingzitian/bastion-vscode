@@ -153,3 +153,13 @@ test('LogonUser 失败码 → 人话（1327=账号没密码，要回落 PIN）',
   assert.match(sys.logonFailureReason(1326), /不对/)
   assert.match(sys.logonFailureReason(9999), /9999/)
 })
+
+test('用户名预填：CredUI 要收到当前 Windows 账号（域\\用户名）', async () => {
+  const { sys } = await mods()
+  const s = sys.buildWindowsPasswordAuthScript()
+  assert.ok(s.includes('CredPackAuthenticationBuffer'), '要用 CredPackAuthenticationBuffer 才能预填用户名')
+  assert.ok(s.includes('$env:BASTION_AUTH_USER'), '预填的用户名从环境变量来（不拼进脚本）')
+  const name = sys.windowsAccountName()
+  assert.ok(name.length > 0, '这台机器上应该取得到 USERNAME')
+  assert.ok(!name.includes(' '), `账号名里不该有空格：${name}`)
+})

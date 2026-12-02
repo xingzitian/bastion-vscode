@@ -34,7 +34,8 @@ Windows 上按可用性依次尝试：
 - **Windows Hello**（WinRT `UserConsentVerifier`）→ PIN / 指纹 / 人脸。不需要打包原生 exe：
   脚本用 `-EncodedCommand` 交给系统自带 PowerShell 5.1，原因走环境变量、结果从 `BASTION_RESULT=` 取。
 - 没配 Hello（服务器常见）→ **系统密码对话框**：`CredUIPromptForWindowsCredentials`（标题「Windows 安全中心」，
-  和 Edge 查看密码时那类 UI 同源）+ `LogonUser` 校验 Windows 密码。同样不需要原生 exe（PowerShell 内联 C#，已验证可编译）。
+  和 Edge 查看密码时那类 UI 同源）+ `LogonUser` 校验 Windows 密码。**用户名预填当前 Windows 账号**
+  （`CredPackAuthenticationBuffer`），你只需要输密码。同样不需要原生 exe（PowerShell 内联 C#，已验证可编译）。
   账号没有密码 / 是 Microsoft 账号或 Azure AD 时 `LogonUser` 会失败，会给出错误码对应的人话并回落本地 PIN。
 - **兜底**：**本地 PIN**：首次点击引导设置（≥4 位），只存 **scrypt 哈希 + 盐**
   （`~/.bastionshell/vault-lock.json`），连续错 5 次冷却 30 秒；验证通过 5 分钟内不再问，关掉面板即重新上锁。

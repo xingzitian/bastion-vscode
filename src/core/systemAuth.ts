@@ -138,8 +138,9 @@ export function macHelperPath(extensionPath: string): string {
 export function buildWindowsPasswordAuthScript(): string {
   return [
     '$ErrorActionPreference = "Stop"',
-    '$src = @"',
+    '    $src = @"',
     'using System;',
+    'using System.ComponentModel;',
     'using System.Runtime.InteropServices;',
     'using System.Text;',
     '',
@@ -159,12 +160,20 @@ export function buildWindowsPasswordAuthScript(): string {
     '    IntPtr pvInAuthBuffer, int ulInAuthBufferSize, out IntPtr ppvOutAuthBuffer,',
     '    out int pulOutAuthBufferSize, ref bool pfSave, int dwFlags);',
     '',
+    '  [DllImport("credui.dll", CharSet = CharSet.Unicode, SetLastError = true)]',
+    '  public static extern bool CredPackAuthenticationBuffer(',
+    '    int dwFlags, string pszUserName, string pszPassword,',
+    '    IntPtr pPackedCredentials, ref int pcbPackedCredentials);',
+    '',
     '  [DllImport("credui.dll", CharSet = CharSet.Unicode)]',
     '  public static extern bool CredUnPackAuthenticationBuffer(',
     '    int dwFlags, IntPtr pAuthBuffer, int cbAuthBuffer,',
     '    StringBuilder pszUserName, ref int pcchMaxUserName,',
     '    StringBuilder pszDomainName, ref int pcchMaxDomainName,',
     '    StringBuilder pszPassword, ref int pcchMaxPassword);',
+    '',
+    '  [DllImport("credui.dll")]',
+    '  public static extern void CredFree(IntPtr buffer);',
     '',
     '  [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]',
     '  public static extern bool LogonUser(',
@@ -174,53 +183,73 @@ export function buildWindowsPasswordAuthScript(): string {
     '  [DllImport("kernel32.dll")]',
     '  public static extern bool CloseHandle(IntPtr hObject);',
     '',
-    '  [DllImport("ole32.dll")]',
-    '  public static extern void CoTaskMemFree(IntPtr pv);',
+    '  public const int CREDUIWIN_GENERIC = 1;',
+    '',
+    '  // 返回：0 = 通过；1223 = 用户取消；1326 = 密码错；其它 = 失败码',
+    '  public static int PromptAndVerify(string caption, string message, string prefilledUser, out string detail) {',
+    '    detail = "";',
+    '    var info = new CREDUI_INFO();',
+    '    info.cbSize = Marshal.SizeOf(typeof(CREDUI_INFO));',
+    '    info.pszCaptionText = caption;',
+    '    info.pszMessageText = message;',
+    '',
+    '    IntPtr packed = IntPtr.Zero;',
+    '    int packedSize = 0;',
+    '    IntPtr outBuf = IntPtr.Zero;',
+    '    int outSize = 0;',
+    '    try {',
+    '      // 当前 Windows 账号预填进用户名框（否则没人记得自己叫 "机器名\账号"）',
+    '      if (!string.IsNullOrEmpty(prefilledUser)) {',
+    '        CredPackAuthenticationBuffer(0, prefilledUser, "", IntPtr.Zero, ref packedSize);',
+    '        if (packedSize > 0) {',
+    '          packed = Marshal.AllocHGlobal(packedSize);',
+    '          if (!CredPackAuthenticationBuffer(0, prefilledUser, "", packed, ref packedSize)) {',
+    '            Marshal.FreeHGlobal(packed);',
+    '            packed = IntPtr.Zero;',
+    '            packedSize = 0;',
+    '          }',
+    '        }',
+    '      }',
+    '',
+    '      uint authPackage = 0;',
+    '      bool save = false;',
+    '      int rc = CredUIPromptForWindowsCredentials(ref info, 0, ref authPackage, packed, packedSize, out outBuf, out outSize, ref save, CREDUIWIN_GENERIC);',
+    '      if (rc != 0) { detail = "prompt rc=" + rc; return rc; }',
+    '',
+    '      var user = new StringBuilder(514);',
+    '      var dom = new StringBuilder(514);',
+    '      var pw = new StringBuilder(514);',
+    '      int uLen = user.Capacity;',
+    '      int dLen = dom.Capacity;',
+    '      int pLen = pw.Capacity;',
+    '      if (!CredUnPackAuthenticationBuffer(0, outBuf, outSize, user, ref uLen, dom, ref dLen, pw, ref pLen)) {',
+    '        detail = "unpack";',
+    '        return 1008;',
+    '      }',
+    '',
+    '      IntPtr token;',
+    '      if (LogonUser(user.ToString(), dom.ToString(), pw.ToString(), 2, 0, out token)) {',
+    '        if (token != IntPtr.Zero) CloseHandle(token);',
+    '        return 0;',
+    '      }',
+    '      int code = Marshal.GetLastWin32Error();',
+    '      detail = code == 0 ? "logon failed" : new Win32Exception(code).Message;',
+    '      return code == 0 ? 1 : code;',
+    '    } finally {',
+    '      if (packed != IntPtr.Zero) Marshal.FreeHGlobal(packed);',
+    '      if (outBuf != IntPtr.Zero) CredFree(outBuf);',
+    '    }',
+    '  }',
     '}',
     '"@',
-    'Add-Type -TypeDefinition $src -Language CSharp | Out-Null',
+    '    Add-Type -TypeDefinition $src -Language CSharp | Out-Null',
     '',
-    '$info = New-Object BastionCredUI+CREDUI_INFO',
-    '$info.cbSize = [System.Runtime.InteropServices.Marshal]::SizeOf([type]("BastionCredUI+CREDUI_INFO"))',
-    '$info.hwndParent = [IntPtr]::Zero',
-    '$info.pszCaptionText = "BastionShell"',
-    '$info.pszMessageText = $env:BASTION_AUTH_REASON',
-    '$info.hbmBanner = [IntPtr]::Zero',
-    '',
-    '$authPackage = 0',
-    '$outBuf = [IntPtr]::Zero',
-    '$outSize = 0',
-    '$save = $false',
-    '# CREDUIWIN_GENERIC：用户名 + 密码的通用对话框',
-    '$flags = 1',
-    '$rc = [BastionCredUI]::CredUIPromptForWindowsCredentials([ref]$info, 0, [ref]$authPackage, [IntPtr]::Zero, 0, [ref]$outBuf, [ref]$outSize, [ref]$save, $flags)',
-    'if ($rc -ne 0) {',
-    '  # 1223 = 用户取消；其它也按取消处理（由调用方决定要不要回落）',
-    '  Write-Output ("BASTION_RESULT=Canceled:" + $rc)',
-    '  exit 0',
-    '}',
-    '',
-    '$sbUser = New-Object System.Text.StringBuilder 512',
-    '$uLen = 512',
-    '$sbDom = New-Object System.Text.StringBuilder 512',
-    '$dLen = 512',
-    '$sbPw = New-Object System.Text.StringBuilder 512',
-    '$pLen = 512',
-    '$unpacked = [BastionCredUI]::CredUnPackAuthenticationBuffer(0, $outBuf, $outSize, $sbUser, [ref]$uLen, $sbDom, [ref]$dLen, $sbPw, [ref]$pLen)',
-    '[BastionCredUI]::CoTaskMemFree($outBuf)',
-    'if (-not $unpacked) { Write-Output "BASTION_RESULT=LogonFailed:1008"; exit 0 }',
-    '',
-    '$token = [IntPtr]::Zero',
-    '# 2 = LOGON32_LOGON_INTERACTIVE，0 = LOGON32_PROVIDER_DEFAULT',
-    '$ok = [BastionCredUI]::LogonUser($sbUser.ToString(), $sbDom.ToString(), $sbPw.ToString(), 2, 0, [ref]$token)',
-    'if ($ok) {',
-    '  if ($token -ne [IntPtr]::Zero) { [BastionCredUI]::CloseHandle($token) | Out-Null }',
-    '  Write-Output "BASTION_RESULT=Verified"',
-    '} else {',
-    '  $code = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()',
-    '  if ($code -eq 1326) { Write-Output "BASTION_RESULT=WrongPassword" }',
-    '  else { Write-Output ("BASTION_RESULT=LogonFailed:" + $code) }',
-    '}'
+    '$detail = ""',
+    '$rc = [BastionCredUI]::PromptAndVerify("BastionShell", $env:BASTION_AUTH_REASON, $env:BASTION_AUTH_USER, [ref]$detail)',
+    'if ($rc -eq 0) { Write-Output "BASTION_RESULT=Verified" }',
+    'elseif ($rc -eq 1223) { Write-Output "BASTION_RESULT=Canceled:1223" }',
+    'elseif ($rc -eq 1326) { Write-Output "BASTION_RESULT=WrongPassword" }',
+    'else { Write-Output ("BASTION_RESULT=LogonFailed:" + $rc) }',
   ].join('\r\n')
 }
 
@@ -228,6 +257,17 @@ export function buildWindowsPasswordAuthScript(): string {
 export function parseLogonCode(value: string): number {
   const m = /^LogonFailed:(\d+)$/.exec((value ?? '').trim())
   return m ? Number(m[1]) : 0
+}
+
+/**
+ * 当前 Windows 账号的 `域\用户名`（CredUI 预填用）。
+ * 取不到用户名就返回空串 —— 那样对话框只是不预填，不影响验证。
+ */
+export function windowsAccountName(): string {
+  const user = (process.env.USERNAME ?? '').trim()
+  if (!user) return ''
+  const dom = (process.env.USERDOMAIN ?? '').trim()
+  return dom ? `${dom}\\${user}` : user
 }
 
 /** LogonUser 常见失败码 → 人话 */
@@ -322,7 +362,12 @@ export async function requestSystemAuth(extensionPath: string, reason: string, k
 
 /** 弹 Windows 自己的凭据对话框（CredUI）并用 LogonUser 校验 */
 async function requestWindowsPassword(reason: string): Promise<SystemAuthResult> {
-  const env = { ...process.env, BASTION_AUTH_REASON: (reason ?? '').slice(0, 120) || '确认是本人' }
+  const env = {
+    ...process.env,
+    BASTION_AUTH_REASON: (reason ?? '').slice(0, 120) || '确认是本人',
+    // 预填用户名：对话框里只让输密码（没人记得自己叫 "机器名\\账号"）
+    BASTION_AUTH_USER: windowsAccountName()
+  }
   // 90 秒：对话框一直没人操作时别把面板卡三分钟
   const r = await runPowerShell(buildWindowsPasswordAuthScript(), env, 90_000)
   const value = parseAuthOutput(r.out)
