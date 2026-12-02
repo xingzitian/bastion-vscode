@@ -1,7 +1,7 @@
 {
   "name": "bastion-vscode",
   "displayName": "BastionShell SSH",
-  "description": "SSH 堡垒机终端：一次 MFA + 连接复用，多开会话/批量部署/rz/sz 文件传输/端口转发/快捷命令，并提供 bastion.exec 让 VS Code 里的 AI 插件在服务器上执行命令",
+  "description": "SSH 堡垒机终端：一次 MFA + 连接复用，多开会话 / 批量部署 / rz-sz 传输 / 端口转发 / 快捷命令；内置凭据管理（查看密码前须通过 Windows Hello、系统密码或本地 PIN）；13 个 MCP 工具让 Copilot / Cursor / Claude Code 直接操作你已登录的会话",
   "version": "0.4.0",
   "publisher": "xingzitian",
   "author": "杏子甜",

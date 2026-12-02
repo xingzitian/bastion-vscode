@@ -30,10 +30,14 @@
 
 站在 VS Code 的肩膀上的堡垒机终端：**一次 MFA 认证 + 连接复用**，之后多开会话、批量部署、文件上传都免二次认证。
 
+> **0.4.0 要点**：新增**凭据管理**与「**查看密码前先验本人**」（Windows Hello → 系统密码对话框 → 本地 PIN；
+> macOS Touch ID / 登录密码）；修复「清密码无效」「改名后密码变孤儿」「MFA 倒计时关终端不消、状态栏抖动」；
+> **删除** Copilot 直连的语言模型工具（改走 MCP，13 个工具与行为完全不变）。详见 [CHANGELOG](CHANGELOG.md)。
+
 
 ## 装 & 用（三步）
 
-1. 装：扩展商店搜 **BastionShell SSH**，或 `code --install-extension bastion-vscode-0.3.13.vsix`
+1. 装：扩展商店搜 **BastionShell SSH**，或 `code --install-extension bastion-vscode-0.4.0.vsix`
 2. 连：命令面板 → **`BastionShell: 连接`**（输密码 + 动态码；堡垒机则过菜单选目标机）
 3. 用：终端里照常敲命令；要传文件就 `rz`/`sz`；要部署就用「部署任务」；要让 AI 干活就跑一次
    `BastionShell: 让外部 AI 连上（MCP 端点 / 一键复制配置）`
@@ -42,7 +46,7 @@
 
 | 我是… | 读这几节 |
 |---|---|
-普通使用者 | 核心能力 · 状态栏 · 传输进度与历史 · 快捷命令 · 只读模式 · 广播输入 · 端口转发 |
+普通使用者 | 核心能力 · 凭据管理 · 状态栏 · 传输进度与历史 · 快捷命令 · 只读模式 · 广播输入 · 端口转发 |
 要接堡垒机 / 生产机 | 直连 vs 堡垒机 · 堡垒机菜单识别（含资产 ID） · 高危命令 · 面向不同厂商的识别规则 |
 要让 AI 干活 | 🔌 让外部 AI 用你的会话 · 🖥 会话绑定 · ⏳ 长命令用 wait · 🧪 自检 · 📋 协议支持 · AI 桥接 |
 二次开发 / 排障 | 配置 · 部署任务 JSON 模板 · 开发与测试 · 代码结构 |
@@ -54,7 +58,7 @@
 ```bash
 # 装成全局命令（一次性；要求 Node ≥ 22）
 npm install && npm run compile && npm pack     # 产出 bastion-vscode-<版本>.tgz，约 0.4 MB
-npm install -g ./bastion-vscode-0.3.21.tgz      # 之后直接用 `bastionshell`
+npm install -g ./bastion-vscode-0.4.0.tgz      # 之后直接用 `bastionshell`
 
 # （不想装全局：在仓库里用 node out/cli/main.js 效果一样）
 
@@ -1174,14 +1178,14 @@ powershell -ExecutionPolicy Bypass -File tools/rsync-e2e/run-e2e.ps1 -Port 2222
 另外 `src/test/rsyncBridgeFuzz.test.ts` 用 2700 组随机输入钉住握手过滤器的三个不变量
 （精确切在握手处、协议字节逐字节不变、分块与整块一致、伪握手不能被骗）。
 
-E2E 用例在没有测试台环境变量时**自动跳过**（`npm test` 与 CI 不受影响，只显示 19 skipped：3 项单点 + 16 项矩阵）。
+E2E 用例在没有测试台环境变量时**自动跳过**（`npm test` 与 CI 不受影响，只显示 25 项 skipped）。
 
 ## 代码结构
 
 ```bash
 npm install
 npm run compile     # 只编译
-npm test            # 编译 + 跑单元测试（239 项，不需要启动 VS Code）
+npm test            # 编译 + 跑单元测试（866 项，不需要启动 VS Code）
 npm run test:only   # 不编译，直接跑已编译的测试
 npm run package     # 编译 + 打包 vsix
 ```
