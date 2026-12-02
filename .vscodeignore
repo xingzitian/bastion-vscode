@@ -14,7 +14,7 @@ node_modules/**/examples/**
 node_modules/**/*.md
 RELEASE-*.md
 
-# 只保留 native/ 里构建好的 bastion-auth；源码与构建脚本不进扩展包
-native/*.swift
+# native/ 里要进扩展包的：构建好的 bastion-auth（有就带上），以及 **Swift 源码**
+# （没带二进制时，首次使用会用它现场编译，见 core/systemAuth.ts ensureMacHelper）。构建脚本与说明不必带。
 native/*.sh
 native/*.md

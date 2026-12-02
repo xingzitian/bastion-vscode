@@ -17,7 +17,10 @@
  * 只是加了门禁）。要后者得走自加密 vault，那是另一个决定。
  */
 
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import * as fs from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
 
 export type SystemAuthKind = 'windows-hello' | 'windows-password' | 'touch-id' | 'none'
 
@@ -122,6 +125,92 @@ function runPowerShell(script: string, env: NodeJS.ProcessEnv, timeoutMs: number
 /** macOS helper 的路径（随扩展打包；找不到就是"没装"） */
 export function macHelperPath(extensionPath: string): string {
   return `${extensionPath}/native/bastion-auth`
+}
+
+/** 现场编译出来的 helper 放这里（扩展目录在 ~/.vscode/extensions 下，别往里写东西） */
+export function macCompiledHelperPath(): string {
+  return path.join(os.homedir(), '.bastionshell', 'native', 'bastion-auth')
+}
+
+/**
+ * macOS helper 的查找顺序：
+ * 1) `~/.bastionshell/native/bastion-auth`（首次使用时现场编译的，优先级最高 —— 它一定对应本机架构，
+ *    也不会有下载来的 quarantine 属性）；
+ * 2) 扩展包里的 `native/bastion-auth`（发布时预编译的 universal binary，有就开箱即用）。
+ */
+export function macHelperCandidates(extensionPath: string): string[] {
+  return [macCompiledHelperPath(), macHelperPath(extensionPath)]
+}
+
+/** 从候选里挑第一个存在的（纯函数，便于测试） */
+export function firstExisting(candidates: string[], exists: (p: string) => boolean = fs.existsSync): string | null {
+  for (const p of candidates) {
+    if (p && exists(p)) return p
+  }
+  return null
+}
+
+/** 找 swiftc：PATH 里没有就试 Xcode 命令行工具的固定位置 */
+export function findSwiftc(env: NodeJS.ProcessEnv = process.env): string | null {
+  try {
+    const r = spawnSync('swiftc', ['--version'], { env, timeout: 8000, windowsHide: true })
+    if (r.status === 0) return 'swiftc'
+  } catch {
+    /* 继续找绝对路径 */
+  }
+  for (const p of ['/usr/bin/swiftc', '/usr/local/bin/swiftc']) {
+    try {
+      if (fs.existsSync(p)) return p
+    } catch {
+      /* ignore */
+    }
+  }
+  return null
+}
+
+/**
+ * 确保 macOS helper 可用：有就用（编译过的 → 打包的），都没有就**当场编译**。
+ *
+ * 为什么不指望"安装时编译"：VS Code 扩展没有安装时构建这一步（vsix 只是解压，没有 postinstall 钩子）。
+ * 所以只有两条路 —— 发布时预编译（进 vsix），或者首次使用时编译（需要用户装了 Xcode 命令行工具）。
+ * 这里实现后者，作为"包里没带二进制"时的兜底。
+ */
+export async function ensureMacHelper(extensionPath: string): Promise<{ path: string; note?: string } | { error: string }> {
+  const hit = firstExisting(macHelperCandidates(extensionPath))
+  if (hit) return { path: hit }
+
+  const src = path.join(extensionPath, 'native', 'bastion-auth.swift')
+  if (!fs.existsSync(src)) {
+    return { error: '没有 Touch ID 组件（native/bastion-auth 未随扩展安装），也没有源码可以现场编译' }
+  }
+  const swiftc = findSwiftc()
+  if (!swiftc) {
+    return {
+      error:
+        '没有 Touch ID 组件，且找不到 swiftc（装 Xcode 命令行工具：xcode-select --install；或改用本地 PIN）'
+    }
+  }
+  const out = macCompiledHelperPath()
+  try {
+    fs.mkdirSync(path.dirname(out), { recursive: true })
+  } catch (e) {
+    return { error: `建目录失败：${(e as Error).message}` }
+  }
+  const note = await new Promise<string | null>((resolve) => {
+    const ps = spawn(swiftc, ['-O', '-o', out, src], { windowsHide: true })
+    let err = ''
+    ps.stderr.on('data', (d: Buffer) => (err += d.toString('utf8')))
+    ps.on('error', (e) => resolve(`编译 Touch ID 组件失败：${e.message}`))
+    ps.on('close', (code) => resolve(code === 0 ? null : `编译 Touch ID 组件失败：${err.trim().slice(-300) || `swiftc 退出码 ${code}`}`))
+  })
+  if (note) return { error: note }
+  try {
+    fs.chmodSync(out, 0o755)
+  } catch {
+    /* 失败也能试运行 */
+  }
+  if (!fs.existsSync(out)) return { error: '编译结束但没有产出二进制' }
+  return { path: out, note: '已在本机现场编译 Touch ID 组件（首次使用）' }
 }
 
 /**
@@ -301,15 +390,15 @@ export async function checkSystemAuth(extensionPath: string): Promise<SystemAuth
     }
   }
   if (process.platform === 'darwin') {
+    // 没有打包的 helper 也没关系：现场编译一份（见 ensureMacHelper）
+    const helper = await ensureMacHelper(extensionPath)
+    if ('error' in helper) return { available: false, kind: 'none', reason: helper.error }
     return await new Promise((resolve) => {
-      const helper = macHelperPath(extensionPath)
-      const ps = spawn(helper, ['--check'], { windowsHide: true })
+      const ps = spawn(helper.path, ['--check'], { windowsHide: true })
       let out = ''
       ps.stdout.on('data', (d: Buffer) => (out += d.toString('utf8')))
       ps.stderr.on('data', (d: Buffer) => (out += d.toString('utf8')))
-      ps.on('error', () =>
-        resolve({ available: false, kind: 'none', reason: '没有 Touch ID 组件（native/bastion-auth 未随扩展安装）' })
-      )
+      ps.on('error', () => resolve({ available: false, kind: 'none', reason: 'Touch ID 组件无法执行（可能被系统拦了）' }))
       ps.on('close', (code) => {
         if (code === 0) resolve({ available: true, kind: 'touch-id' })
         else resolve({ available: false, kind: 'none', reason: out.trim() || '这台 Mac 没有可用的 Touch ID' })
@@ -345,8 +434,10 @@ export async function requestSystemAuth(extensionPath: string, reason: string, k
     return await requestWindowsPassword(reason)
   }
   if (kind === 'touch-id') {
+    const helper = await ensureMacHelper(extensionPath)
+    if ('error' in helper) return { ok: false, reason: helper.error }
     return await new Promise((resolve) => {
-      const ps = spawn(macHelperPath(extensionPath), ['--reason', why], { windowsHide: true })
+      const ps = spawn(helper.path, ['--reason', why], { windowsHide: true })
       let out = ''
       ps.stdout.on('data', (d: Buffer) => (out += d.toString('utf8')))
       ps.stderr.on('data', (d: Buffer) => (out += d.toString('utf8')))

@@ -41,7 +41,9 @@ Windows 上按可用性依次尝试：
   （`~/.bastionshell/vault-lock.json`），连续错 5 次冷却 30 秒；验证通过 5 分钟内不再问，关掉面板即重新上锁。
 
 **macOS**：`LocalAuthentication`（Touch ID，失败回落登录密码），走 `native/bastion-auth`
-（源码与构建脚本在 `native/`，**需要在 Mac 上构建**；没构建就自动回落本地 PIN，不会假装有）。
+（源码与构建脚本在 `native/`）。**没有预编译二进制也能用**：首次使用时会找 `swiftc` 现场编译到
+`~/.bastionshell/native/bastion-auth` 并缓存；没有 Xcode 命令行工具就回落本地 PIN 并提示 `xcode-select --install`。
+（VS Code 扩展没有"安装时编译"，所以只可能是"发布时预编译"或"首次使用时编译"这一条。）
 
 用户**主动取消**或**密码输错**时直接停下，不会偷偷换成 PIN 或另一种弹窗（否则像"系统认证被绕过"）。
 

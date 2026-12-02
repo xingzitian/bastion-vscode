@@ -163,3 +163,35 @@ test('用户名预填：CredUI 要收到当前 Windows 账号（域\\用户名�
   assert.ok(name.length > 0, '这台机器上应该取得到 USERNAME')
   assert.ok(!name.includes(' '), `账号名里不该有空格：${name}`)
 })
+
+// ── macOS：没有预编译二进制时，首次使用现场编译 ──
+
+test('helper 查找顺序：先本机编译的，再包里预编译的', async () => {
+  const { sys } = await mods()
+  const path = require('node:path')
+  const list = sys.macHelperCandidates('/ext')
+  assert.equal(list.length, 2)
+  assert.equal(path.basename(list[0]), 'bastion-auth')
+  assert.ok(list[0].includes('.bastionshell'), `第一顺位应是用户目录：${list[0]}`)
+  assert.ok(list[1].includes('native'), `第二顺位应是扩展包：${list[1]}`)
+})
+
+test('firstExisting：挑第一个存在的，都没有返回 null', async () => {
+  const { sys } = await mods()
+  assert.equal(sys.firstExisting(['/a', '/b'], (p) => p === '/b'), '/b')
+  assert.equal(sys.firstExisting(['/a', '/b'], () => false), null)
+  assert.equal(sys.firstExisting([], () => true), null)
+})
+
+test('这个平台找不到 swiftc：明确报"装 Xcode 命令行工具"，而不是崩', async () => {
+  const { sys } = await mods()
+  if (process.platform === 'darwin') return // 有 Mac 时另测
+  assert.equal(sys.findSwiftc({ PATH: '' }), null)
+})
+
+test('没有源码也没有二进制：给出可读原因（回落到本地 PIN 的入口）', async () => {
+  const { sys } = await mods()
+  const r = await sys.ensureMacHelper('C:\\nonexistent-ext-dir')
+  assert.ok('error' in r, '应当返回 error 而不是抛异常')
+  assert.match(r.error, /Touch ID 组件|源码/, r.error)
+})

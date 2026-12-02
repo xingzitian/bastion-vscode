@@ -129,8 +129,18 @@ bastionshell run xzt --exec "systemctl status nginx"
 > 它挡的是"坐到你这台电脑前的人点开面板看明文"。
 
 **忘了 PIN 怎么办**：删掉 `~/.bastionshell/vault-lock.json` 再打开面板，会重新让你设一个
-（已保存的密码不受影响）。**macOS 的 Touch ID** 需要一个随扩展打包的小工具
-（`native/bastion-auth`，源码与构建脚本在仓库 `native/`）；没有它时自动回落本地 PIN，不会假装有。
+（已保存的密码不受影响）。
+
+**macOS 的 Touch ID** 需要一个小工具（`native/bastion-auth`），两种来源：
+
+1. **包里带了预编译二进制** → 开箱即用。它必须在 Mac 上构建一次
+   （`cd native && bash build-mac.sh`，产物是 arm64 + x86_64 的 universal binary），或者用 CI 的 macOS runner 构建；
+2. **包里没带** → **首次使用时现场编译**：扩展找 `swiftc`（Xcode 命令行工具），编到
+   `~/.bastionshell/native/bastion-auth` 并缓存，之后直接复用。没有 Xcode 命令行工具就回落本地 PIN，
+   并明确提示 `xcode-select --install`。
+
+> VS Code 扩展**没有"安装时编译"这一步**：vsix 只是解压，没有 postinstall 钩子。
+> 所以只有"发布时预编译打进去"和"首次使用时编译"两种做法，上面两条就是。
 
 ## 状态栏
 
