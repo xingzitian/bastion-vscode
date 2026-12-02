@@ -43,3 +43,28 @@ export function progressBar(ratio: number, width = 20): string {
   const filled = Math.round(r * width)
   return '█'.repeat(filled) + '░'.repeat(Math.max(0, width - filled))
 }
+
+/**
+ * MFA 倒计时要画几格"满格"。
+ *
+ * 为什么不用 `progressBar` 画状态栏：`█`（全块）和 `░`（浅阴影）在**比例字体**里宽度可能不同，
+ * 状态栏又是右对齐的 —— 剩余秒数越少、`░` 越多，整条就越宽，于是左边那个钥匙图标
+ * 一点点往左飘（2026-12-02 维护者报的"条在变长、钥匙在往左移"）。
+ * 现在状态栏改用 codicon（`$(circle-filled)` / `$(circle-outline)`，图标宽度固定），
+ * 这里只负责算格数：**剩余时间越少，满格越少**（条在缩短）。
+ */
+export function mfaCellsFull(remainSeconds: number, totalSeconds = 30, cells = 8): number {
+  const total = totalSeconds > 0 ? totalSeconds : 30
+  const n = cells > 0 ? Math.floor(cells) : 8
+  const remain = Number.isFinite(remainSeconds) ? remainSeconds : 0
+  const ratio = Math.max(0, Math.min(1, remain / total))
+  if (ratio <= 0) return 0
+  // 向上取整：还剩 1 秒时至少留一格，比"提前一格都不剩"更像倒计时
+  return Math.max(1, Math.min(n, Math.ceil(ratio * n)))
+}
+
+/** 两位秒数：`9` → `09`（宽度固定，状态栏文字不会因为 18→9 而变窄） */
+export function pad2(n: number): string {
+  const v = Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0
+  return v < 10 ? `0${v}` : String(v)
+}

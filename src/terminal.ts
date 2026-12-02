@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { ClientChannel } from 'ssh2';
 import type { ConnectionProfile } from './profiles';
 import { SharedConnection } from './connection';
-import { stopMfaCountdown } from './connection';
+import { forceStopMfaCountdown, stopMfaCountdown } from './connection';
 import { log } from './log'
 import { appendJobOutput, completeJob, detectPrompt as detectInputPrompt, failJob, markInputRequired, type ExecJob } from './core/execJobs'
 import { buildTeeCommand } from './core/execTee';
@@ -1261,6 +1261,9 @@ export class BastionTerminal implements vscode.Pseudoterminal {
 
   /** 在终端内提示并收集 MFA 验证码（输入用 * 掩码，回车提交） */
   private promptMfaInTerminal(prompt: string): Promise<string> {
+    // 终端已经关了就别再挂一个"永远等不到输入"的 Promise：
+    // 那会让调用方的 finally 永远不跑，状态栏的 MFA 倒计时就再也清不掉（2026-12-02 真机 bug）。
+    if (this.closed) return Promise.reject(new Error('终端已关闭'))
     this.mfaBuffer = '';
     this.vt?.show(); // 聚焦终端，确保用户看到 MFA 提示
     this.writeEmitter.fire(`\r\n\x1b[33m请输入 MFA 动态验证码：${prompt || '服务器二次验证'}（输入后回车）\x1b[0m\r\n`);
@@ -1303,6 +1306,8 @@ export class BastionTerminal implements vscode.Pseudoterminal {
 
   /** 关闭本 shell（只关通道，不动共享连接；连接留给连接池复用） */
   private finish(exitCode: number, message?: string): void {
+    // 先停倒计时：放在 closed 闸门**之前** —— 重复关闭/先失败后关闭也一定要清掉状态栏
+    forceStopMfaCountdown();
     if (this.closed) return;
     this.closed = true;
     // 会话没了就别再当广播目标：否则底栏台数会虚高，还会留着一堆已死对象
@@ -1361,6 +1366,9 @@ export class BastionTerminal implements vscode.Pseudoterminal {
     // 而且必须在**这个位置**重试 —— 因为动态码是在终端里问的，
     // 只有到了这里 setMfaPrompter 才挂上（见 open()）。
     for (let attempt = 1; ; attempt++) {
+      // 终端已经关了就别再发起/重试认证：否则会在关闭之后重新挂上 MFA 提问、
+      // 把状态栏倒计时重新拉起来（这个倒计时再也没人停）——2026-12-02 真机 bug。
+      if (this.closed) return;
       try {
         const stream = await this.conn.openShell(this.cols, this.rows);
         if (this.closed) {

@@ -53,6 +53,7 @@ import {
   updateForwardSlot
 } from './slots'
 import { connect, connectProfile, addProfile, deleteProfile, reconnect, pickSession, toggleReadOnly } from './sessions'
+import { forceStopMfaCountdown } from './connection'
 import {
   addDeployTask,
   runDeployTask,
@@ -377,13 +378,23 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('bastion.stopForward', stopForwardRule),
     vscode.commands.registerCommand('bastion.deleteForwardRule', deleteForwardRule),
     vscode.window.onDidCloseTerminal((t) => {
-      const removed = terminals.delete(t)
+      const removed = terminals.get(t)
+      terminals.delete(t)
       if (!removed) {
         // 表里没有它（可能已被兜底移除）也要刷新：以前整段刷新被 `if (delete)` 包着，
         // 删不到就完全不刷新，面板会一直挂着已经死掉的卡片
         refreshOverview()
         return
       }
+      // 兜底收尾：VS Code 正常情况下会调 pseudoterminal.close()，但**认证还没完成时**
+      // 终端里没有 shell 通道，close() 的路径可能没跑到 —— 那个"正在等 MFA"的 Promise
+      // 就会永远悬着，状态栏倒计时也停不下来（2026-12-02 真机 bug）。
+      try {
+        removed.close()
+      } catch (e) {
+        log(`关闭终端兜底收尾失败：${(e as Error).message}`)
+      }
+      if (terminals.size === 0) forceStopMfaCountdown()
       if (terminals.size === 0) {
         void vscode.commands.executeCommand('setContext', 'bastion.hasSession', false)
       }

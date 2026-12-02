@@ -5,27 +5,58 @@ import { Client, ClientChannel, ConnectConfig } from 'ssh2';
 import type { ConnectionProfile } from './profiles';
 import { log } from './log';
 import { setSlot, clearSlot, progressBar } from './status';
+import { mfaCellsFull, pad2 } from './core/format';
 import { isPasswordPrompt, resolvePasswordPrompts } from './core/recognize';
 import { isAuthFailure } from './core/authError';
 import { forgetConnection } from './core/connectionPool';
+import { MfaWaitCounter } from './core/mfaWait';
 
 /** MFA 倒计时：显示在状态栏 mfa 槽位（右下角），提示 TOTP 动态码剩余有效期 */
 let mfaTimer: NodeJS.Timeout | null = null;
+/** 有几个连接正在等动态码（最后一个走了才真正停，见 core/mfaWait） */
+const mfaWaits = new MfaWaitCounter();
 
-export function startMfaCountdown(): void {
-  stopMfaCountdown();
-  const tick = (): void => {
-    const remain = 30 - (Math.floor(Date.now() / 1000) % 30);
-    setSlot('mfa', {
-      text: `$(key) MFA 剩余 ${remain}s  ${progressBar(remain / 30, 20)}`,
-      tooltip: 'MFA 动态验证码有效期（每 30 秒刷新）',
-    });
-  };
-  tick();
-  mfaTimer = setInterval(tick, 500);
+function tickMfaCountdown(): void {
+  const remain = 30 - (Math.floor(Date.now() / 1000) % 30);
+  // 用 codicon 画格子（图标宽度固定），**不要**用 █/░：
+  // 那两个字符在比例字体里宽度不同，右对齐的条目会越来越宽，钥匙图标就一点点往左飘
+  // （2026-12-02 维护者报的"条在变长、钥匙在往左移"）。见 core/format.mfaCellsFull。
+  const cells = 8;
+  const full = mfaCellsFull(remain, 30, cells);
+  const bar = '$(circle-filled)'.repeat(full) + '$(circle-outline)'.repeat(cells - full);
+  setSlot('mfa', {
+    // 秒数补两位：`18s → 09s` 不会让文字少一个字符（少字符同样会让右对齐的条目位移）
+    text: `$(key) MFA 剩余 ${pad2(remain)}s ${bar}`,
+    tooltip: 'MFA 动态验证码有效期（每 30 秒刷新）：格子越少，可输入的时间越短',
+  });
 }
 
+export function startMfaCountdown(): void {
+  mfaWaits.begin();
+  if (mfaTimer) return; // 已经在跑了：不要重复起定时器（重复起会让清除只清掉最后一个）
+  tickMfaCountdown();
+  mfaTimer = setInterval(tickMfaCountdown, 500);
+}
+
+/** 一个等待结束：只有**最后一个**结束才真正停（多个连接同时等动态码时别互相打断） */
 export function stopMfaCountdown(): void {
+  mfaWaits.end();
+  if (mfaWaits.active > 0) return;
+  stopMfaTimerAndSlot();
+}
+
+/**
+ * 强制停（终端关闭 / 用户放弃）。
+ *
+ * 2026-12-02 真机 bug：终端关掉后倒计时永远消不掉 —— 重试循环在终端关闭后又发起一次认证，
+ * 重新拉起倒计时，而没有任何人再调 stop。所以关终端时走这条"无条件清干净"的路。
+ */
+export function forceStopMfaCountdown(): void {
+  mfaWaits.forceStop();
+  stopMfaTimerAndSlot();
+}
+
+function stopMfaTimerAndSlot(): void {
   if (mfaTimer) {
     clearInterval(mfaTimer);
     mfaTimer = null;

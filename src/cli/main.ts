@@ -24,7 +24,7 @@ import { startTermServer } from './termServer'
 import { startUiServer } from './uiServer'
 
 /** CLI 版本：跟扩展同号（同一份 core），先硬编码，发版时一起改 */
-const VERSION = '0.3.22-cli'
+const VERSION = '0.3.23-cli'
 
 /** 父进程还活着吗（Windows 上 signal 0 也能用） */
 export function isAlive(pid: number): boolean {
