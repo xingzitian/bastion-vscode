@@ -16,7 +16,6 @@
 // 编译：见同目录 build-mac.sh（需要 macOS + Xcode 命令行工具；两台架构 lipo 成 universal）。
 
 import AppKit
-import CoreGraphics
 import Foundation
 import LocalAuthentication
 
@@ -28,21 +27,21 @@ func stderr(_ s: String) {
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 
-/// 这台进程有没有图形会话？
+/// 是不是跑在 SSH 里？
 ///
-/// 认证面板由 security agent 渲染，必须挂在 Aqua 会话里。SSH 登录（或没人在桌面登录）
-/// 时没有 window server 权限，`evaluatePolicy` 会**一直等下去、什么都不弹** ——
-/// 与其让调用方干等，不如立刻说清楚"这里弹不出来"。
+/// ⚠️ 实测（2026-12-02）：通过 SSH 登录时 `CGSessionCopyCurrentDictionary` **照样**报
+/// `kCGSSessionOnConsoleKey=true`（它说的是"控制台会话存在"，不是"本进程在里面"），
+/// 所以不能用它判断"能不能弹窗"。SSH 会话必定带 `SSH_CONNECTION` / `SSH_TTY`，用它更准。
 ///
-/// 用字面量取键（`CGSessionCopyCurrentDictionary` 返回的字典键就是这两个字符串），
-/// 避免不同 SDK 版本里常量的类型差异。
-func runningInGuiSession() -> Bool {
-    guard let info = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
-    return (info["kCGSSessionOnConsoleKey"] as? Bool) ?? false
+/// 只在这一种**确定弹不出来**的情况下提前拒绝：GUI 里的误判代价更大（会让用户无故回落到 PIN）。
+/// 其它弹不出来的少见情形由下面的 180 秒超时兜住。
+func looksLikeSshSession() -> Bool {
+    let env = ProcessInfo.processInfo.environment
+    return env["SSH_CONNECTION"] != nil || env["SSH_TTY"] != nil || env["SSH_CLIENT"] != nil
 }
 
-if !runningInGuiSession() {
-    stderr("当前没有图形会话（SSH / 没有人在桌面登录），系统认证面板弹不出来 —— 请在 Mac 桌面上用，或改用本地 PIN")
+if looksLikeSshSession() {
+    stderr("当前是 SSH 会话（没有图形桌面），系统认证面板弹不出来 —— 请在 Mac 桌面上用，或改用本地 PIN")
     exit(2)
 }
 
