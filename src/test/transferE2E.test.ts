@@ -2,7 +2,7 @@
 //
 // 为什么必须真机：这套逻辑的重点是**通道选择和降级** ——
 //   · 目标机有 rz → 走 rz（那套已经被用户在真机上验证过了）
-//   · 目标机**没有 rz** → 自动降级 base64 分块塞进 shell
+//   · 目标机**没有 rz** → 明确报错并提示装 lrzsz（base64 通道 2026-12-09 删除）
 //   · 目录 → 本地 tar 打包 → 传 → 远端解开
 // 而我们的测试台（WSL sshd）**恰好没装 lrzsz**，所以它天然就是"没有 rz"那个现场，
 // 降级路径可以在这里被真真切切地跑一遍（含哈希校验）。
@@ -52,13 +52,13 @@ function tmp(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix))
 }
 
-test('探测：测试台没装 lrzsz → rz/sz 为否、base64 为是（降级的前提）', { skip: SKIP }, async () => {
+test('探测：测试台没装 lrzsz → rz/sz 为否（已无 base64 兜底）', { skip: SKIP }, async () => {
   const r = rig!
   clearCapabilities()
   const caps = await probeCapabilities(sessionOf(r, `probe-${Date.now()}`), true)
   assert.equal(caps.rz, false, '测试台没装 lrzsz —— 这正是要测的场景')
   assert.equal(caps.sz, false)
-  assert.equal(caps.base64, true, 'base64 是通用退路，必须有')
+  assert.equal((caps as unknown as Record<string, unknown>).base64, undefined, 'base64 通道已删除，不该再有这个字段')
   assert.equal(caps.tar, true)
 })
 
@@ -83,29 +83,6 @@ test('上传后远端文件必须**可读**、权限不能是 0（真机惨案�
   }
 })
 
-test('上传降级：没有 rz 时用 base64 分块，远端内容逐字节一致', { skip: SKIP }, async () => {
-  const r = rig!
-  const dir = tmp('bastion-xfer-')
-  try {
-    const buf = crypto.randomBytes(40 * 1024)
-    const local = path.join(dir, 'base64-fallback.bin')
-    fs.writeFileSync(local, buf)
-
-    const name = `xfer-${Date.now()}`
-    clearCapabilities(name)
-    const out = await pushPath({ localPath: local, remoteDir: REMOTE_BASE, session: sessionOf(r, name) })
-    assert.equal(out.ok, true, `上传应当成功：${out.message}`)
-    assert.equal(out.method, 'base64', '没有 rz 就该走 base64 降级')
-    assert.match(out.message, /base64/)
-
-    const remoteMd5 = (await r.exec(`md5sum ${q(`${REMOTE_BASE}/base64-fallback.bin`)}`)).trim().split(/\s+/)[0]
-    const localMd5 = crypto.createHash('md5').update(buf).digest('hex')
-    assert.equal(remoteMd5, localMd5, '远端内容必须逐字节一致（40KB 分块拼起来不能错）')
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
-})
-
 test('上传降级：中文/空格文件名也要能传（远端 shell 引用不能出错）', { skip: SKIP }, async () => {
   const r = rig!
   const dir = tmp('bastion-xfer-')
@@ -123,47 +100,3 @@ test('上传降级：中文/空格文件名也要能传（远端 shell 引用不
   }
 })
 
-test('上传目录：本地 tar 打包 → 传 → 远端解开（没有 rz 时走 tar+base64）', { skip: SKIP }, async () => {
-  const r = rig!
-  const dir = tmp('bastion-xfer-')
-  try {
-    const src = path.join(dir, 'cfgdir')
-    fs.mkdirSync(path.join(src, 'sub'), { recursive: true })
-    fs.writeFileSync(path.join(src, 'a.txt'), 'A', 'utf8')
-    fs.writeFileSync(path.join(src, 'sub', 'b.txt'), 'B', 'utf8')
-
-    const name = `xfer-dir-${Date.now()}`
-    clearCapabilities(name)
-    const out = await pushPath({ localPath: src, remoteDir: REMOTE_BASE, session: sessionOf(r, name) })
-    assert.equal(out.ok, true, out.message)
-    assert.equal(out.method, 'tar+base64')
-
-    const listing = await r.exec(`ls -R ${q(`${REMOTE_BASE}/cfgdir`)} 2>&1 | head -20`)
-    assert.match(listing, /a\.txt/)
-    assert.match(listing, /b\.txt/)
-    const leftovers = await r.exec(`ls ${q(REMOTE_BASE)} | grep -c 'bastion-' || true`)
-    assert.equal(leftovers.trim(), '0', '临时 tar 包不该留在远端')
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('下载降级：没有 sz 时用 base64 拉回来，内容一致', { skip: SKIP }, async () => {
-  const r = rig!
-  const dir = tmp('bastion-xfer-')
-  try {
-    const payload = crypto.randomBytes(20 * 1024)
-    const remoteFile = `${REMOTE_BASE}/pull-me-${Date.now()}.bin`
-    await r.execWithInput(`cat > ${q(remoteFile)}`, payload)
-
-    const name = `xfer-pull-${Date.now()}`
-    clearCapabilities(name)
-    const out = await pullPath({ remotePath: remoteFile, localDir: dir, session: sessionOf(r, name) })
-    assert.equal(out.ok, true, out.message)
-    assert.equal(out.method, 'base64')
-    const got = fs.readFileSync(out.localPath as string)
-    assert.equal(sha256(got), sha256(payload), '拉回来的内容必须一致（base64 整段输出不能被回显污染）')
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
-})

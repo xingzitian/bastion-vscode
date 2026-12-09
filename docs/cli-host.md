@@ -40,7 +40,7 @@ bastionshell connect <档案>
 
 | 宿主 | 状态 | 说明 |
 |---|---|---|
-VS Code 扩展 | **主线**，13 工具 | 功能最全（面板/账本/`/ui`/自检/SFTP） |
+VS Code 扩展 | **主线**，14 工具 | 功能最全（面板/账本/`/ui`/自检/SFTP） |
 **CLI** | **本次要做** | 给“不想开 VS Code 又要 MCP”的人；工具集见 §5 |
 桌面 Wails 0.9.2 | **冻结** | 先用 CLI 回答“要 MCP 的人”；GUI 是否跟进见 §7 |
 
@@ -68,7 +68,7 @@ MCP 协议 / 工具分发 | 复用 `core/mcpServer.ts` + `core/mcpTools.ts` | �
 | 批次 | 工具 |
 |---|---|
 A2（先做） | `bastion_listSessions` `bastion_health` `bastion_listProfiles` `bastion_use` `bastion_exec` `bastion_wait` `bastion_job` `bastion_cancel` `bastion_tail` |
-A2 之后 | `bastion_push` `bastion_pull`（走 `core/transferPath`，SFTP 优先） |
+A2 之后 | `bastion_push` `bastion_pull` `bastion_write`（走 `core/transferPath`，SFTP 优先） |
 **不做** | `bastion_connect`（一进程一会话，连接由人在命令行发起）、`bastion_habits`（先只读共享文件，不做写） |
 
 返回 `未支持` 时必须明说原因，不能假装成功。

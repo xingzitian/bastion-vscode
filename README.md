@@ -268,8 +268,8 @@ bastionshell run xzt --exec "systemctl status nginx"
 
 | 档案 | 单文件上传/下载 | 说明 |
 |---|---|---|
-**直连**（`mode: direct`） | **SFTP** → 失败回退 rz → base64 | 复用**同一条已认证连接**（不再输 MFA）、零配置、**不占终端**、支持**断点续传**；远端已有同大小文件直接跳过 |
-**堡垒机**（`mode: bastion`） | rz → base64（不变） | 堡垒机的 sftp 子系统通常指向**堡垒机自己**，上传会"成功"但文件在错的机器上 —— 所以默认不试；要强试用 `transferChannel: sftp` |
+**直连**（`mode: direct`） | **SFTP** → 失败回退 rz | 复用**同一条已认证连接**（不再输 MFA）、零配置、**不占终端**、支持**断点续传**；远端已有同大小文件直接跳过 |
+**堡垒机**（`mode: bastion`） | rz | 堡垒机的 sftp 子系统通常指向**堡垒机自己**，上传会"成功"但文件在错的机器上 —— 所以默认不试；要强试用 `transferChannel: sftp` |
 目录 | 本地 `tar` 打包 → 传 → 远端解开 | 与通道无关，行为不变 |
 
 > 为什么不 spawn 系统 `scp.exe`：Windows 的 OpenSSH 不支持 ControlMaster，`scp` 会**新开一条 SSH 连接**，
@@ -299,14 +299,14 @@ SFTP 的续传规则：远端有部分内容且比本地小 → 从远端末尾�
 |---|---|---|
 | **单个文件** | `rz` | 目标机要装 lrzsz（`yum install -y lrzsz` / `apt-get install -y lrzsz`） |
 | **目录** | 本地 `tar` 打包 → 传 → 远端自动解开 → 删临时包 | 以前只会拒绝目录 |
-| **没有 lrzsz 的目标机** | **自动降级 base64**（上传分块塞进 shell / 下载打出来本地解码） | 不用装任何东西；超过 4 MB 会明确拒绝（那条路不划算） |
+| **没有 lrzsz 的目标机** | **明确报错**（提示装 lrzsz 或让 AI 自己分块） | base64 传输通道已在 0.4.1 删除：从没遇到真需要的场景，留着反而是隐藏的慢路径 |
 
 - **覆盖方式只有三个人话词**：`跳过`（默认）/ `覆盖` / `改名` —— 由 `bastion.uploadOverwrite` 决定。
   （`rz -y`、`rz -E` 是实现细节，不会出现在任何提示里。）
 - **传完会回读远端给你证据**：远端绝对路径 + 内容哈希 + 大小。
   哈希一致才说"✅ 已上传"；对不上就说"❌ 上传没成功"。
   **不要再用 `ls` / `md5sum` 自己验一遍** —— 远端本来就有同名旧文件时，那样会验出假成功。
-- **会先探测目标机有什么**（rz/sz/base64/tar/md5sum，每个会话探一次并缓存），
+- **会先探测目标机有什么**（rz/sz/tar/md5sum，每个会话探一次并缓存），
   "用了哪条通道、为什么降级"都写进日志（搜 `[transfer]`）。
 
 > **ZMODEM 会保留源文件的 mtime**：传过去的文件，远端 mtime 等于本机源文件的 mtime。
@@ -984,6 +984,7 @@ modern（带 `_meta` 版本 / 版本头） | 结果带 `resultType:"complete"`�
 | `bastion_connect` | 通过堡垒机菜单连接到目标机器（参数：`profile` + `host` + `userChoice` + `assetId`） | |
 | `bastion_push` | **传本机文件到远端**（rz；参数：`localPath`，可选 `remoteDir`） | |
 | `bastion_pull` | **把远端文件拉回本机**（sz；参数：`remotePath`，可选 `localDir`，默认落工作区 `.bastion-downloads/`） | |
+| `bastion_write` | **把文本内容直接写成远端文件**（`path` + `content`，走 SFTP/rz，**不经过 shell** —— 写脚本/多行内容优先用它，别用 heredoc） | |
 | `bastion_habits` | 读写个人习惯（`action`：`read` / `remember` / `setPrivilege`） | |
 | `bastion_use` | **把"我正在操作哪条会话"记在服务端**（`session` / `as` / `unbind`）—— 上下文被压缩也不丢 | |
 | `bastion_wait` | **等作业结束、或等某个正则出现**（`jobId` / `pattern` / `waitMs`）—— `sleep` 的替代品 | ✅ |

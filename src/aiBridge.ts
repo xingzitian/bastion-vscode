@@ -38,11 +38,12 @@ import {
   viewOf,
   WAIT_BUDGET_MS
 } from './core/execJobs'
+import { looksLikeContinuationPrompt } from './core/ps2'
 import { ctx, terminals, lastBastionTerminal, getMcpEndpointInfo, nextSessionId } from './state'
 import { defaultDownloadDir as defaultDownloadDirShared } from './downloadDir'
 import { ensureConnection, openTerminal, openSessionToHost, AssetChoiceError, type AssetPicked } from './sessions'
 import { describeAsset, describeAssets, classifySessionScreen, menuStuckMessage, resolveMenuHints, type SessionScreenState } from './core/menu'
-import { pullPath, pushPath, type TransferSession } from './core/transferPath'
+import { pullPath, pushPath, writeTextRemote, type TransferSession } from './core/transferPath'
 import { fmtBytes } from './status'
 import {
   bindSession,
@@ -487,6 +488,32 @@ export async function execRemote(
   }
 
   let finalOutput = output.text + statusLine(status, job.id, view)
+
+  // ④ 续行提示（PS2）检测：命令里有没闭合的引号 / 没结束的 heredoc 时，bash 会停在 `>` 等补齐。
+  // 这种情况哨兵永远不会出现 —— 以前只能等到超时，AI 完全不知道卡在哪。
+  // 现在：识别出来 → 发 Ctrl-C 收场（不让 shell 一直挂在续行）→ 明说"命令没执行完"。
+  const screenTail = term.getTail(12)
+  const looksLikePs2 = looksLikeContinuationPrompt(screenTail)
+  if (looksLikePs2 && status !== 'completed' && view.exitCode === undefined) {
+    try {
+      await term.write('\x03')
+    } catch (e) {
+      log(`发 Ctrl-C 收场失败：${(e as Error).message}`)
+    }
+    finalOutput +=
+      '\n\n[⛔ 命令不完整：shell 停在续行提示 `>` 上（多半是引号没闭合，或 heredoc 没结束）。' +
+      '已经帮你发了 Ctrl-C 收场，命令**没有执行**]\n' +
+      '建议：要么把内容用 `bastion_write` 写成文件再 `bash 文件`，要么把引号/heredoc 补完整。\n' +
+      `屏幕最后几行：\n${screenTail.trimEnd()}`
+    try {
+      failJob(job, 'incomplete_command', '命令不完整（shell 停在续行提示），已发 Ctrl-C')
+    } catch {
+      /* 作业可能已结束 */
+    }
+  } else if (view.exitCode === undefined && !view.markerSeen && screenTail.trim()) {
+    // ⑦ 失败/拿不到结束标记时直接附屏幕尾部：省掉一轮 bastion_tail
+    finalOutput += `\n\n屏幕最后几行（自己看现状用，不用再调 bastion_tail）：\n${screenTail.trimEnd()}`
+  }
   const overNote = overBudget
     ? `\n[说明] 你要等 ${Math.round((input.waitMs ?? 0) / 1000)}s，超过了单次工具调用的预算，已转成作业：` +
       `用 bastion_wait({jobId:"${job.id}", waitMs:55000}) 分轮等，别用 sleep。`
@@ -878,6 +905,40 @@ export async function pushFile(input: {
       remoteDir: input.remoteDir,
       session: transferSessionOf(found.term, found.name)
     })
+  )
+  return out.message
+}
+
+/**
+ * `bastion_write`：把**内容**写成远端文件（走 SFTP/rz，不经 TTY）。
+ *
+ * 为什么不让 AI 用 heredoc：多行内容里只要有一个没闭合的引号，bash 就落到 PS2（`>`）等补齐，
+ * 结束标记永远不出现 —— 工具看起来"卡住"，其实 shell 在等人把引号补完。
+ * 这里内容和终端彻底解耦：写本地临时文件 → 走传输通道 → 删临时文件。
+ */
+export async function writeFile(input: {
+  path?: string
+  content?: string
+  session?: string
+  terminal?: string
+  clientId?: string
+  allowActiveFallback?: boolean
+  expectCursor?: number
+}): Promise<string> {
+  const remotePath = (input.path ?? '').trim()
+  if (!remotePath) return '错误：需要 path（远端绝对路径，如 /tmp/x.sh）'
+  if (typeof input.content !== 'string') return '错误：需要 content（文件内容）'
+  const found = findSession(input.session ?? input.terminal, {
+    mode: 'write',
+    clientId: input.clientId,
+    allowActiveFallback: input.allowActiveFallback,
+    expectCursor: input.expectCursor
+  })
+  if ('error' in found) return found.error
+  const guard = menuGuard(found.name, found.term)
+  if (guard) return guard
+  const out = await found.term.withTransferLock('写入', () =>
+    writeTextRemote({ remotePath, content: input.content as string, session: transferSessionOf(found.term, found.name) })
   )
   return out.message
 }

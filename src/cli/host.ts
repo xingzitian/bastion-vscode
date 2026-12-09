@@ -20,7 +20,7 @@ import type { ExecJob } from '../core/execJobs'
 import type { ExecResponse } from '../core/execResult'
 import type { McpSessionApi } from '../core/mcpTools'
 import { putFile, getFile, resolveRemoteDir } from '../core/sftpTransfer'
-import { pushPath, pullPath, type TransferSession } from '../core/transferPath'
+import { pushPath, pullPath, writeTextRemote, type TransferSession } from '../core/transferPath'
 import { defaultDownloadDir, openSftp } from '../engine/sftp'
 import type { EngineProfile } from '../engine/profiles'
 import type { EngineSession } from '../engine/session'
@@ -455,6 +455,16 @@ export class CliHost {
         const out = await pushPath({ localPath, remoteDir: input?.remoteDir, session: self.transferSession(e) })
         const tail = out.remotePath ? `\n远端：${out.remotePath}` : ''
         return `${out.ok ? '已上传' : '上传失败'}：${out.message}${tail}`
+      },
+
+      async write(input) {
+        const remotePath = (input?.path ?? '').trim()
+        if (!remotePath) return '错误：需要 path（远端绝对路径）'
+        if (typeof input?.content !== 'string') return '错误：需要 content（文件内容）'
+        const e = self.resolve(input)
+        if ('error' in e) return e.error
+        const out = await writeTextRemote({ remotePath, content: input.content, session: self.transferSession(e) })
+        return out.message
       },
 
       async pull(input) {

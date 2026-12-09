@@ -281,7 +281,11 @@ export function cancelJob(job: ExecJob): void {
 }
 
 /** 会话丢了（会话被关掉/断线）—— 必须和"参数指认不到"区分开 */
-export function failJob(job: ExecJob, reason: 'session_lost' | 'session_exited' | 'force_superseded' | 'exec_error', note?: string): void {
+export function failJob(
+  job: ExecJob,
+  reason: 'session_lost' | 'session_exited' | 'force_superseded' | 'exec_error' | 'incomplete_command',
+  note?: string
+): void {
   if (job.state === 'completed' || job.state === 'failed' || job.state === 'cancelled') return
   job.state = 'failed'
   job.completedAt = Date.now()

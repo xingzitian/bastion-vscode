@@ -30,6 +30,7 @@ function api(over: Partial<McpSessionApi> = {}): McpSessionApi {
     health: async () => '端点自检：正常',
     tail: async () => '屏幕：\n[deploy@h ~]$ ',
     push: async () => '已上传 a.txt',
+    write: async (i) => `已写入 ${i?.path ?? ''}（${String(i?.content ?? '').length} 字节）`,
     pull: async () => '已下载 b.txt',
     ...over
   }

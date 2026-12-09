@@ -123,6 +123,18 @@ export interface McpSessionApi {
     clientId?: string
     expectCursor?: number
   }): Promise<string>
+  /**
+   * 把**内容**写成远端文件（走传输通道，不经过 shell）。
+   * 为什么不让 AI 用 heredoc：多行内容里只要有没闭合的引号，bash 就落到 PS2 等补齐 → 看起来像卡死。
+   */
+  write(input: {
+    path?: string
+    content?: string
+    session?: string
+    terminal?: string
+    clientId?: string
+    expectCursor?: number
+  }): Promise<string>
   /** 从远端拉文件回来（sz） */
   pull(input: {
     remotePath?: string
@@ -247,6 +259,13 @@ const PUSH_DESC =
   '- 只支持**单个文件**；目录请先在本地打包（tar/zip），或让用户用部署任务/rsync 传；\n' +
   '- `remoteDir` 会先 `cd` 过去再传（rz 只能传到会话当前目录），不传就传到当前目录；\n' +
   '- 远端已有同名文件时按用户设置 `bastion.uploadOverwrite` 处理（skip 会**跳过并告诉你**）。'
+
+const WRITE_DESC =
+  '把一段**文本内容**直接写成远端文件（不需要你拼 shell 引号，也不经过终端）。\n' +
+  '- 传 `path`（远端**绝对路径**，如 `/tmp/x.sh`）+ `content`（原样文本，可以多行、带任何引号）；\n' +
+  '- 内部走已有的传输通道（直连档案优先 **SFTP**），内容不会进 TTY —— **不会有 heredoc / 引号地狱**；\n' +
+  '- 写完要执行就 `bastion_exec({command:"bash /tmp/x.sh"})`；需要可执行位再 `chmod +x`；\n' +
+  '- **写文件优先用它**，别用 `cat > f <<EOF`：heredoc 一旦有未闭合引号，shell 会停在 `>` 续行，命令根本不执行。'
 
 const PULL_DESC =
   '把一个**远端文件**拉回本机（`sz`）。拉回来的文件默认落在工作区的 `.bastion-downloads/` 下 —— ' +
@@ -490,6 +509,23 @@ export const MCP_TOOL_DEFS: McpToolDef[] = [
     }
   },
   {
+    name: 'bastion_write',
+    title: '把内容写成远端文件',
+    description: WRITE_DESC,
+    readOnly: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '远端绝对路径（如 /tmp/x.sh）。相对路径会被拒绝' },
+        content: { type: 'string', description: '文件内容（原样写入，可多行）' },
+        session: { type: 'string', description: '目标会话（见 bastion_listSessions）；不填用绑定/活动会话' },
+        terminal: { type: 'string', description: '目标会话的终端名（和 session 二选一）' }
+      },
+      required: ['path', 'content'],
+      additionalProperties: false
+    }
+  },
+  {
     name: 'bastion_pull',
     title: '从远端下载文件',
     description: PULL_DESC,
@@ -569,7 +605,21 @@ export function createToolDispatch(
           })
         }
       }
-      case 'bastion_pull': {
+      case 'bastion_write': {
+        const path = typeof a.path === 'string' ? a.path : ''
+        if (!path.trim()) return { text: '错误：bastion_write 需要 path（远端绝对路径）', isError: true }
+        if (typeof a.content !== 'string') return { text: '错误：bastion_write 需要 content（文件内容）', isError: true }
+        return {
+          text: await api.write({
+            path,
+            content: a.content,
+            session: typeof a.session === 'string' ? a.session : undefined,
+            terminal: typeof a.terminal === 'string' ? a.terminal : undefined,
+            clientId
+          })
+        }
+      }
+    case 'bastion_pull': {
         const remotePath = typeof a.remotePath === 'string' ? a.remotePath : ''
         if (!remotePath.trim()) return { text: '错误：bastion_pull 需要 remotePath（远端文件路径）', isError: true }
         return {

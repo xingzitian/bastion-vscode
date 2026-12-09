@@ -28,12 +28,13 @@ function fakeApi(over: Partial<McpSessionApi> = {}): McpSessionApi {
     health: async () => '端点自检：正常',
     tail: async () => '屏幕：\n[deploy@h ~]$ ',
     push: async () => '已上传 a.txt',
+    write: async (i) => `已写入 ${i?.path ?? ''}（${String(i?.content ?? '').length} 字节）`,
     pull: async () => '已下载 b.txt',
     ...over
   }
 }
 
-test('MCP 是唯一入口：工具集合就是这 13 个（Copilot 直连那套已删除）', () => {
+test('MCP 是唯一入口：工具集合就是这 14 个（Copilot 直连那套已删除）', () => {
   assert.deepEqual(
     MCP_TOOL_DEFS.map((t) => t.name).sort(),
     [
@@ -49,14 +50,15 @@ test('MCP 是唯一入口：工具集合就是这 13 个（Copilot 直连那套�
       'bastion_push',
       'bastion_tail',
       'bastion_use',
-      'bastion_wait'
+      'bastion_wait',
+      'bastion_write'
     ],
     '增删工具要同步改这里、docs/cli.md 与 README'
   )
 })
 
 test('工具定义齐全：名字唯一、有说明、有 inputSchema、只读标记正确', () => {
-  assert.equal(MCP_TOOL_DEFS.length, 13, 'P0a 之后加了 wait/job/cancel')
+  assert.equal(MCP_TOOL_DEFS.length, 14, 'P0a 的 wait/job/cancel + 0.4.1 的 write')
 
   const names = MCP_TOOL_DEFS.map((t) => t.name)
   assert.equal(new Set(names).size, names.length, '工具名不能重复')
@@ -378,4 +380,33 @@ test('★ exec 的工具说明必须硬性要求 intentId 与 why（B 方案）'
   assert.match(def.description, /必须传 why 与 intentId/)
   assert.match(def.description, /同一次任务里的所有 exec 必须复用同一个值/)
   assert.match(def.description, /按时间归并/, '要说明不传的后果')
+})
+test('bastion_write：把 path/content 原样交给 api.write（内容不进 shell）', async () => {
+  const seen: { path?: string; content?: string }[] = []
+  const api = fakeApi({
+    write: async (i) => {
+      seen.push({ path: i.path, content: i.content })
+      return '已写入'
+    }
+  })
+  const run = createToolDispatch(api)
+  const r = await run('bastion_write', { path: '/tmp/x.sh', content: 'echo "a b"\n' })
+  assert.equal(r.text, '已写入')
+  assert.equal(seen.length, 1)
+  assert.equal(seen[0].path, '/tmp/x.sh')
+  assert.equal(seen[0].content, 'echo "a b"\n', '内容必须一个字符都不改')
+})
+
+test('bastion_write：缺 path/content 时给出可读错误，不调 api', async () => {
+  let called = 0
+  const api = fakeApi({ write: async () => {
+    called++
+    return 'x'
+  } })
+  const run = createToolDispatch(api)
+  const noPath = await run('bastion_write', { content: 'x' })
+  assert.ok(noPath.isError || /path/.test(noPath.text), '要说清缺 path')
+  const noContent = await run('bastion_write', { path: '/tmp/x' })
+  assert.ok(noContent.isError || /content/.test(noContent.text), '要说清缺 content')
+  assert.equal(called, 0, '参数不全时不该调到 api')
 })

@@ -53,6 +53,7 @@ const api = (): McpSessionApi => ({
   health: async () => 'ok',
   tail: async () => 'ok',
   push: async () => 'ok',
+  write: async () => 'ok',
   pull: async () => 'ok'
 })
 
