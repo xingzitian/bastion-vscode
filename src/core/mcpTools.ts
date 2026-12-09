@@ -130,6 +130,17 @@ export interface McpSessionApi {
   write(input: {
     path?: string
     content?: string
+    /** 写完顺手 chmod（`+x` / `755`）；不填不动权限 */
+    chmod?: string
+    session?: string
+    terminal?: string
+    clientId?: string
+    expectCursor?: number
+  }): Promise<string>
+  /** 读远端文件（内容原样回来，不经过 TTY） */
+  read(input: {
+    path?: string
+    maxBytes?: number
     session?: string
     terminal?: string
     clientId?: string
@@ -266,6 +277,12 @@ const WRITE_DESC =
   '- 内部走已有的传输通道（直连档案优先 **SFTP**），内容不会进 TTY —— **不会有 heredoc / 引号地狱**；\n' +
   '- 写完要执行就 `bastion_exec({command:"bash /tmp/x.sh"})`；需要可执行位再 `chmod +x`；\n' +
   '- **写文件优先用它**，别用 `cat > f <<EOF`：heredoc 一旦有未闭合引号，shell 会停在 `>` 续行，命令根本不执行。'
+
+const READ_DESC =
+  '读一个**远端文本文件**，内容原样返回（不经过终端，所以没有命令回显/续行符/提示符噪声）。\n' +
+  '- 传 `path`（远端绝对路径）；默认最多返回前 256 KB，超出会**说明被截断**，要更多就传 `maxBytes`；\n' +
+  '- 结果里带 `sha256`，可以和你手里的那份对比；\n' +
+  '- 读日志、读配置、读脚本优先用它，别用 `cat`（`cat` 的输出会混着回显和提示符，还要自己剥）。'
 
 const PULL_DESC =
   '把一个**远端文件**拉回本机（`sz`）。拉回来的文件默认落在工作区的 `.bastion-downloads/` 下 —— ' +
@@ -519,9 +536,27 @@ export const MCP_TOOL_DEFS: McpToolDef[] = [
         path: { type: 'string', description: '远端绝对路径（如 /tmp/x.sh）。相对路径会被拒绝' },
         content: { type: 'string', description: '文件内容（原样写入，可多行）' },
         session: { type: 'string', description: '目标会话（见 bastion_listSessions）；不填用绑定/活动会话' },
-        terminal: { type: 'string', description: '目标会话的终端名（和 session 二选一）' }
+        terminal: { type: 'string', description: '目标会话的终端名（和 session 二选一）' },
+        chmod: { type: 'string', description: "可选：写完顺手改权限，如 '+x' / '755' / '600'" }
       },
       required: ['path', 'content'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'bastion_read',
+    title: '读远端文件（内容原样返回）',
+    description: READ_DESC,
+    readOnly: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '远端绝对路径（如 /etc/nginx/nginx.conf）' },
+        maxBytes: { type: 'number', description: '最多返回多少字节（默认 262144 = 256KB）' },
+        session: { type: 'string', description: '目标会话（见 bastion_listSessions）' },
+        terminal: { type: 'string', description: '目标会话的终端名（和 session 二选一）' }
+      },
+      required: ['path'],
       additionalProperties: false
     }
   },
@@ -615,10 +650,24 @@ export function createToolDispatch(
             content: a.content,
             session: typeof a.session === 'string' ? a.session : undefined,
             terminal: typeof a.terminal === 'string' ? a.terminal : undefined,
+            chmod: typeof a.chmod === 'string' ? a.chmod : undefined,
             clientId
           })
         }
       }
+    case 'bastion_read': {
+      const path = typeof a.path === 'string' ? a.path : ''
+      if (!path.trim()) return { text: '错误：bastion_read 需要 path（远端绝对路径）', isError: true }
+      return {
+        text: await api.read({
+          path,
+          maxBytes: typeof a.maxBytes === 'number' ? a.maxBytes : undefined,
+          session: typeof a.session === 'string' ? a.session : undefined,
+          terminal: typeof a.terminal === 'string' ? a.terminal : undefined,
+          clientId
+        })
+      }
+    }
     case 'bastion_pull': {
         const remotePath = typeof a.remotePath === 'string' ? a.remotePath : ''
         if (!remotePath.trim()) return { text: '错误：bastion_pull 需要 remotePath（远端文件路径）', isError: true }

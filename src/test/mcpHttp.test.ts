@@ -31,6 +31,7 @@ function api(over: Partial<McpSessionApi> = {}): McpSessionApi {
     tail: async () => '屏幕：\n[deploy@h ~]$ ',
     push: async () => '已上传 a.txt',
     write: async (i) => `已写入 ${i?.path ?? ''}（${String(i?.content ?? '').length} 字节）`,
+    read: async (i) => `内容 ${i?.path ?? ''}`,
     pull: async () => '已下载 b.txt',
     ...over
   }

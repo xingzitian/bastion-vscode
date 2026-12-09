@@ -24,6 +24,7 @@ function api(over: Partial<McpSessionApi> = {}): McpSessionApi {
     tail: async () => '屏幕：\n[deploy@h ~]$ ',
     push: async () => '已上传 a.txt',
     write: async (i) => `已写入 ${i?.path ?? ''}（${String(i?.content ?? '').length} 字节）`,
+    read: async (i) => `内容 ${i?.path ?? ''}`,
     pull: async () => '已下载 b.txt',
     ...over
   }
@@ -94,7 +95,7 @@ test('ping 回空结果（客户端用它探活）', async () => {
   assert.deepEqual(r.result, {})
 })
 
-test('tools/list 返回 14 个工具，形状符合规范', async () => {
+test('tools/list 返回 15 个工具，形状符合规范', async () => {
   const s = server()
   const r = (await s.handle({ jsonrpc: '2.0', id: 2, method: 'tools/list' })) as RpcResult
   const tools = r.result?.tools as { name: string; description: string; inputSchema: { type: string } }[]
@@ -116,6 +117,7 @@ test('tools/list 返回 14 个工具，形状符合规范', async () => {
       'bastion_listSessions',
       'bastion_pull',
       'bastion_push',
+      'bastion_read',
       'bastion_tail',
       'bastion_use',
       'bastion_wait',

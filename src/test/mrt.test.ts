@@ -54,6 +54,7 @@ const api = (): McpSessionApi => ({
   tail: async () => 'ok',
   push: async () => 'ok',
   write: async () => 'ok',
+  read: async (i) => `内容 ${i?.path ?? ''}`,
   pull: async () => 'ok'
 })
 

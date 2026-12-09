@@ -50,6 +50,7 @@ function recordingApi(calls: { tool: string; clientId?: string; scope?: string }
       return '已上传'
     },
     write: async (i) => `已写入 ${i?.path ?? ''}`,
+    read: async (i) => `内容 ${i?.path ?? ''}`,
     pull: async (i) => {
       calls.push({ tool: 'pull', clientId: i.clientId })
       return '已下载'

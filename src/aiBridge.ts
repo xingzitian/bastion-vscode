@@ -43,7 +43,7 @@ import { ctx, terminals, lastBastionTerminal, getMcpEndpointInfo, nextSessionId 
 import { defaultDownloadDir as defaultDownloadDirShared } from './downloadDir'
 import { ensureConnection, openTerminal, openSessionToHost, AssetChoiceError, type AssetPicked } from './sessions'
 import { describeAsset, describeAssets, classifySessionScreen, menuStuckMessage, resolveMenuHints, type SessionScreenState } from './core/menu'
-import { pullPath, pushPath, writeTextRemote, type TransferSession } from './core/transferPath'
+import { pullPath, pushPath, readTextRemote, writeTextRemote, type TransferSession } from './core/transferPath'
 import { fmtBytes } from './status'
 import {
   bindSession,
@@ -919,6 +919,7 @@ export async function pushFile(input: {
 export async function writeFile(input: {
   path?: string
   content?: string
+  chmod?: string
   session?: string
   terminal?: string
   clientId?: string
@@ -938,9 +939,44 @@ export async function writeFile(input: {
   const guard = menuGuard(found.name, found.term)
   if (guard) return guard
   const out = await found.term.withTransferLock('写入', () =>
-    writeTextRemote({ remotePath, content: input.content as string, session: transferSessionOf(found.term, found.name) })
+    writeTextRemote({
+      remotePath,
+      content: input.content as string,
+      chmod: input.chmod,
+      session: transferSessionOf(found.term, found.name)
+    })
   )
   return out.message
+}
+
+/**
+ * `bastion_read`：读远端文件内容（走传输通道，原样返回）。
+ */
+export async function readFile(input: {
+  path?: string
+  maxBytes?: number
+  session?: string
+  terminal?: string
+  clientId?: string
+  allowActiveFallback?: boolean
+  expectCursor?: number
+}): Promise<string> {
+  const remotePath = (input.path ?? '').trim()
+  if (!remotePath) return '错误：需要 path（远端绝对路径）'
+  const found = findSession(input.session ?? input.terminal, {
+    mode: 'read',
+    clientId: input.clientId,
+    allowActiveFallback: input.allowActiveFallback,
+    expectCursor: input.expectCursor
+  })
+  if ('error' in found) return found.error
+  const guard = menuGuard(found.name, found.term)
+  if (guard) return guard
+  const out = await found.term.withTransferLock('读取', () =>
+    readTextRemote({ remotePath, maxBytes: input.maxBytes, session: transferSessionOf(found.term, found.name) })
+  )
+  if (!out.ok) return out.message
+  return `${out.message}\n--- 文件内容（${remotePath}）---\n${out.content ?? ''}`
 }
 
 /**

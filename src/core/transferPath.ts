@@ -30,8 +30,14 @@ import * as path from 'path'
 import { spawnSync } from 'child_process'
 import { shQuote } from './shellQuote'
 import { fmtBytes } from './format'
+import * as crypto from 'crypto'
 import { globSafe, judgeUpload, md5Hex, remoteInfo, type ExecLike, type RemoteFileInfo } from './uploadVerify'
 import type { OverwriteMode } from './zmodem'
+
+/** sha256：给 bastion_write / bastion_read 核对"发出去的"和"读回来的"是同一份 */
+function sha256Hex(data: Buffer): string {
+  return crypto.createHash('sha256').update(data).digest('hex')
+}
 
 /** 传文件需要宿主提供的能力（真实实现是 BastionTerminal；测试里可以很薄） */
 export interface TransferSession extends ExecLike {
@@ -471,11 +477,23 @@ export function packDir(dir: string): { tarPath: string } | { error: string } {
  * 实现：写到本机临时文件 → `pushPath`（SFTP 优先）→ 清理临时文件。
  * `remotePath` 必须是**绝对路径**（远程目录 = dirname，文件名 = basename）。
  */
+/**
+ * 把 `chmod` 参数变成一条**安全的**命令：模式只允许八进制（`755`）或符号（`+x` / `u+x` / `go-w`）。
+ * 非法模式返回 null —— 调用方据此只警告、不改权限（绝不把任意字符串拼进命令）。
+ */
+export function chmodCommand(mode: string, remotePath: string): string | null {
+  const m = (mode ?? '').trim()
+  if (!/^(?:[0-7]{3,4}|[ugoa]{0,3}[+-][rwxXst]{1,3})$/.test(m)) return null
+  return `chmod ${m} ${shQuote(remotePath)}`
+}
+
 export async function writeTextRemote(opts: {
   session: TransferSession
   remotePath: string
   content: string
-}): Promise<{ ok: boolean; message: string; bytes?: number }> {
+  /** 写完后顺手 chmod（`+x` / `755` / `600` 这类）；不填就不动权限 */
+  chmod?: string
+}): Promise<{ ok: boolean; message: string; bytes?: number; sha256?: string }> {
   const remotePath = opts.remotePath.trim()
   if (!remotePath) return { ok: false, message: '错误：需要 remotePath（远端绝对路径）' }
   if (!remotePath.startsWith('/')) {
@@ -494,14 +512,27 @@ export async function writeTextRemote(opts: {
     const local = path.join(tmpDir, base)
     fs.writeFileSync(local, opts.content, 'utf8')
     const bytes = Buffer.byteLength(opts.content, 'utf8')
+    const sha256 = sha256Hex(Buffer.from(opts.content, 'utf8'))
     const out = await pushPath({ localPath: local, remoteDir: dir, session: opts.session })
     if (!out.ok) return { ok: false, message: out.message }
+    let chmodNote = ''
+    if (opts.chmod) {
+      const cmd = chmodCommand(opts.chmod, remotePath)
+      if (!cmd) {
+        return { ok: true, bytes, sha256, message: `${out.message}\n⚠️ chmod 参数不合法（${opts.chmod}），文件已写入但**权限没改**` }
+      }
+      const r = await opts.session.exec(cmd)
+      const rc = opts.session.exitCode()
+      chmodNote = rc === 0 || rc === undefined ? `\n已 chmod ${opts.chmod.trim()} ${remotePath}` : `\n⚠️ chmod ${opts.chmod.trim()} 失败（退出码 ${rc}）：${(r || '').trim().slice(-200)}`
+    }
     return {
       ok: true,
       bytes,
+      sha256,
       message:
         `${out.message}\n` +
-        `已写入 ${base}（${fmtBytes(bytes)}）：内容走传输通道（SFTP 优先），没有经过 shell，不存在引号/heredoc 问题`
+        `已写入 ${base}（${fmtBytes(bytes)}）：内容走传输通道（SFTP 优先），没有经过 shell，不存在引号/heredoc 问题\n` +
+        `sha256: ${sha256}（这份是你发出去的内容；远端落盘是否一致，看上面的回读校验）${chmodNote}`
     }
   } catch (e) {
     return { ok: false, message: `❌ 写远端文件失败：${(e as Error).message}` }
@@ -511,6 +542,59 @@ export async function writeTextRemote(opts: {
         fs.rmSync(tmpDir, { recursive: true, force: true })
       } catch {
         /* 临时目录清不掉不影响结果 */
+      }
+    }
+  }
+}
+
+/**
+ * 读远端文本文件（`bastion_read` 的实现，两个宿主共用）。
+ *
+ * 为什么不让 AI 用 `cat`：输出里混着命令回显、续行符、提示符，还得自己剥；
+ * 走传输通道（SFTP 优先，没有就 sz）拿回来读，**内容原样**，还能顺手给 sha256。
+ * 大文件默认只回前 256 KB（避免一次把上下文塞爆），并在结果里说清被截断了。
+ */
+export async function readTextRemote(opts: {
+  session: TransferSession
+  remotePath: string
+  /** 最多回多少字节（默认 256KB；超出会截断并说明） */
+  maxBytes?: number
+}): Promise<{ ok: boolean; message: string; content?: string; bytes?: number; truncated?: boolean; sha256?: string }> {
+  const remotePath = opts.remotePath.trim()
+  if (!remotePath) return { ok: false, message: '错误：需要 remotePath（远端绝对路径）' }
+  if (!remotePath.startsWith('/')) {
+    return { ok: false, message: `错误：remotePath 要写绝对路径（收到 ${remotePath}）` }
+  }
+  const cap = Math.max(1024, opts.maxBytes ?? 256 * 1024)
+  let tmpDir: string | null = null
+  try {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bastion-read-'))
+    const out = await pullPath({ remotePath, localDir: tmpDir, session: opts.session })
+    if (!out.ok || !out.localPath) return { ok: false, message: out.message }
+    const buf = fs.readFileSync(out.localPath)
+    const sha256 = sha256Hex(buf)
+    const truncated = buf.length > cap
+    const slice = truncated ? buf.subarray(0, cap) : buf
+    const content = slice.toString('utf8')
+    return {
+      ok: true,
+      content,
+      bytes: buf.length,
+      truncated,
+      sha256,
+      message:
+        (truncated
+          ? `⚠️ 文件 ${fmtBytes(buf.length)}，只回了前 ${fmtBytes(cap)}（要全部就把 maxBytes 调大，或分段读）\n`
+          : '') + `sha256: ${sha256}\n`
+    }
+  } catch (e) {
+    return { ok: false, message: `❌ 读远端文件失败：${(e as Error).message}` }
+  } finally {
+    if (tmpDir) {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true })
+      } catch {
+        /* ignore */
       }
     }
   }

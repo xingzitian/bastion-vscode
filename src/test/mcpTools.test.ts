@@ -29,12 +29,13 @@ function fakeApi(over: Partial<McpSessionApi> = {}): McpSessionApi {
     tail: async () => '屏幕：\n[deploy@h ~]$ ',
     push: async () => '已上传 a.txt',
     write: async (i) => `已写入 ${i?.path ?? ''}（${String(i?.content ?? '').length} 字节）`,
+    read: async (i) => `内容 ${i?.path ?? ''}`,
     pull: async () => '已下载 b.txt',
     ...over
   }
 }
 
-test('MCP 是唯一入口：工具集合就是这 14 个（Copilot 直连那套已删除）', () => {
+test('MCP 是唯一入口：工具集合就是这 15 个（Copilot 直连那套已删除）', () => {
   assert.deepEqual(
     MCP_TOOL_DEFS.map((t) => t.name).sort(),
     [
@@ -48,6 +49,7 @@ test('MCP 是唯一入口：工具集合就是这 14 个（Copilot 直连那套�
       'bastion_listSessions',
       'bastion_pull',
       'bastion_push',
+      'bastion_read',
       'bastion_tail',
       'bastion_use',
       'bastion_wait',
@@ -58,7 +60,7 @@ test('MCP 是唯一入口：工具集合就是这 14 个（Copilot 直连那套�
 })
 
 test('工具定义齐全：名字唯一、有说明、有 inputSchema、只读标记正确', () => {
-  assert.equal(MCP_TOOL_DEFS.length, 14, 'P0a 的 wait/job/cancel + 0.4.1 的 write')
+  assert.equal(MCP_TOOL_DEFS.length, 15, 'P0a 的 wait/job/cancel + 0.4.1 的 write/read')
 
   const names = MCP_TOOL_DEFS.map((t) => t.name)
   assert.equal(new Set(names).size, names.length, '工具名不能重复')
@@ -72,7 +74,7 @@ test('工具定义齐全：名字唯一、有说明、有 inputSchema、只读�
   }
 
   const readOnly = MCP_TOOL_DEFS.filter((t) => t.readOnly).map((t) => t.name)
-  assert.deepEqual(readOnly, ['bastion_listSessions', 'bastion_health', 'bastion_tail', 'bastion_listProfiles', 'bastion_wait', 'bastion_job'])
+  assert.deepEqual(readOnly, ['bastion_listSessions', 'bastion_health', 'bastion_tail', 'bastion_listProfiles', 'bastion_wait', 'bastion_job', 'bastion_read'])
 })
 
 test('有副作用的工具没被标成只读（标错＝客户端不再弹确认）', () => {

@@ -20,7 +20,7 @@ import type { ExecJob } from '../core/execJobs'
 import type { ExecResponse } from '../core/execResult'
 import type { McpSessionApi } from '../core/mcpTools'
 import { putFile, getFile, resolveRemoteDir } from '../core/sftpTransfer'
-import { pushPath, pullPath, writeTextRemote, type TransferSession } from '../core/transferPath'
+import { pushPath, pullPath, readTextRemote, writeTextRemote, type TransferSession } from '../core/transferPath'
 import { defaultDownloadDir, openSftp } from '../engine/sftp'
 import type { EngineProfile } from '../engine/profiles'
 import type { EngineSession } from '../engine/session'
@@ -463,8 +463,23 @@ export class CliHost {
         if (typeof input?.content !== 'string') return '错误：需要 content（文件内容）'
         const e = self.resolve(input)
         if ('error' in e) return e.error
-        const out = await writeTextRemote({ remotePath, content: input.content, session: self.transferSession(e) })
+        const out = await writeTextRemote({
+          remotePath,
+          content: input.content,
+          chmod: (input as { chmod?: string }).chmod,
+          session: self.transferSession(e)
+        })
         return out.message
+      },
+
+      async read(input) {
+        const remotePath = (input?.path ?? '').trim()
+        if (!remotePath) return '错误：需要 path（远端绝对路径）'
+        const e = self.resolve(input)
+        if ('error' in e) return e.error
+        const out = await readTextRemote({ remotePath, maxBytes: input.maxBytes, session: self.transferSession(e) })
+        if (!out.ok) return out.message
+        return `${out.message}\n--- 文件内容（${remotePath}）---\n${out.content ?? ''}`
       },
 
       async pull(input) {

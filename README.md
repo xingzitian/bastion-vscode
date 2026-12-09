@@ -984,7 +984,8 @@ modern（带 `_meta` 版本 / 版本头） | 结果带 `resultType:"complete"`�
 | `bastion_connect` | 通过堡垒机菜单连接到目标机器（参数：`profile` + `host` + `userChoice` + `assetId`） | |
 | `bastion_push` | **传本机文件到远端**（rz；参数：`localPath`，可选 `remoteDir`） | |
 | `bastion_pull` | **把远端文件拉回本机**（sz；参数：`remotePath`，可选 `localDir`，默认落工作区 `.bastion-downloads/`） | |
-| `bastion_write` | **把文本内容直接写成远端文件**（`path` + `content`，走 SFTP/rz，**不经过 shell** —— 写脚本/多行内容优先用它，别用 heredoc） | |
+| `bastion_write` | **把文本内容直接写成远端文件**（`path` + `content`，走 SFTP/rz，**不经过 shell** —— 写脚本/多行内容优先用它，别用 heredoc）；可选 `chmod: "+x"`；返回里带 `sha256` | |
+| `bastion_read` | **读远端文件内容**（`path`，可选 `maxBytes`，默认 256KB 截断并说明）—— 内容原样、不经过终端，所以没有回显/提示符噪声；返回带 `sha256` | ✅ |
 | `bastion_habits` | 读写个人习惯（`action`：`read` / `remember` / `setPrivilege`） | |
 | `bastion_use` | **把"我正在操作哪条会话"记在服务端**（`session` / `as` / `unbind`）—— 上下文被压缩也不丢 | |
 | `bastion_wait` | **等作业结束、或等某个正则出现**（`jobId` / `pattern` / `waitMs`）—— `sleep` 的替代品 | ✅ |
