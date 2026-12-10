@@ -141,6 +141,8 @@ export interface McpSessionApi {
   read(input: {
     path?: string
     maxBytes?: number
+    tail?: boolean
+    offset?: number
     session?: string
     terminal?: string
     clientId?: string
@@ -280,7 +282,8 @@ const WRITE_DESC =
 
 const READ_DESC =
   '读一个**远端文本文件**，内容原样返回（不经过终端，所以没有命令回显/续行符/提示符噪声）。\n' +
-  '- 传 `path`（远端绝对路径）；默认最多返回前 256 KB，超出会**说明被截断**，要更多就传 `maxBytes`；\n' +
+  '- 传 `path`（远端绝对路径）；默认最多返回 **32 KB**，超出会**说明被截断**；\n' +
+  '- **看日志尾部用 `tail: true`**（最高频：日志通常只看最后一段）；分段读用 `offset` + `maxBytes`；\n' +
   '- 结果里带 `sha256`，可以和你手里的那份对比；\n' +
   '- 读日志、读配置、读脚本优先用它，别用 `cat`（`cat` 的输出会混着回显和提示符，还要自己剥）。'
 
@@ -552,7 +555,9 @@ export const MCP_TOOL_DEFS: McpToolDef[] = [
       type: 'object',
       properties: {
         path: { type: 'string', description: '远端绝对路径（如 /etc/nginx/nginx.conf）' },
-        maxBytes: { type: 'number', description: '最多返回多少字节（默认 262144 = 256KB）' },
+        maxBytes: { type: 'number', description: '最多返回多少字节（默认 32768 = 32KB）' },
+        tail: { type: 'boolean', description: 'true = 返回文件尾部（看日志用它，比 offset 常用）' },
+        offset: { type: 'number', description: '从这个字节偏移开始读（配合 maxBytes 分段；tail 优先）' },
         session: { type: 'string', description: '目标会话（见 bastion_listSessions）' },
         terminal: { type: 'string', description: '目标会话的终端名（和 session 二选一）' }
       },
@@ -662,6 +667,8 @@ export function createToolDispatch(
         text: await api.read({
           path,
           maxBytes: typeof a.maxBytes === 'number' ? a.maxBytes : undefined,
+          tail: a.tail === true,
+          offset: typeof a.offset === 'number' ? a.offset : undefined,
           session: typeof a.session === 'string' ? a.session : undefined,
           terminal: typeof a.terminal === 'string' ? a.terminal : undefined,
           clientId

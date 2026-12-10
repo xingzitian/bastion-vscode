@@ -554,38 +554,86 @@ export async function writeTextRemote(opts: {
  * 走传输通道（SFTP 优先，没有就 sz）拿回来读，**内容原样**，还能顺手给 sha256。
  * 大文件默认只回前 256 KB（避免一次把上下文塞爆），并在结果里说清被截断了。
  */
+/**
+ * 读远端文本文件（`bastion_read` 的实现，两个宿主共用）。
+ *
+ * 为什么不让 AI 用 `cat`：输出里混着命令回显、续行符、提示符，还得自己剥；
+ * 走传输通道（SFTP 优先，没有就 sz）拿回来读，**内容原样**，还能顺手给 sha256。
+ *
+ * 默认只回 **32 KB** —— 真机教训（2026-12-10）：默认 256 KB 时，AI 读一个 1.2 MB 日志
+ * 直接被塞满上下文，而里面 99% 是 `seq` 那种一眼就知道的内容。
+ * 要看日志尾部用 `tail: true`（最高频），要分段用 `offset`。
+ */
+
+/** 按 UTF-8 字符边界裁一刀：不让多字节字符被切成乱码 */
+export function utf8SafeSlice(buf: Buffer, start: number, end: number): Buffer {
+  let s = Math.max(0, Math.min(start, buf.length))
+  let e = Math.max(s, Math.min(end, buf.length))
+  // 起点落在续字节（0b10xxxxxx）上 → 往后挪到下一个字符首字节
+  while (s < e && s < buf.length && (buf[s] & 0xc0) === 0x80) s++
+  // 终点把某个字符切开了 → 往前退到这个字符的首字节
+  while (e > s && e < buf.length && (buf[e] & 0xc0) === 0x80) e--
+  return buf.subarray(s, e)
+}
+
 export async function readTextRemote(opts: {
   session: TransferSession
   remotePath: string
-  /** 最多回多少字节（默认 256KB；超出会截断并说明） */
+  /** 最多回多少字节（默认 32KB；超出会说明） */
   maxBytes?: number
-}): Promise<{ ok: boolean; message: string; content?: string; bytes?: number; truncated?: boolean; sha256?: string }> {
+  /** true = 回**尾部** maxBytes（看日志最常用）；与 offset 互斥 */
+  tail?: boolean
+  /** 从第几个字节开始读（配合 maxBytes 分段读；tail 优先于它） */
+  offset?: number
+}): Promise<{
+  ok: boolean
+  message: string
+  content?: string
+  bytes?: number
+  truncated?: boolean
+  sha256?: string
+  returnedBytes?: number
+  from?: number
+}> {
   const remotePath = opts.remotePath.trim()
   if (!remotePath) return { ok: false, message: '错误：需要 remotePath（远端绝对路径）' }
   if (!remotePath.startsWith('/')) {
     return { ok: false, message: `错误：remotePath 要写绝对路径（收到 ${remotePath}）` }
   }
-  const cap = Math.max(1024, opts.maxBytes ?? 256 * 1024)
+  const cap = Math.max(1024, opts.maxBytes ?? 32 * 1024)
   let tmpDir: string | null = null
   try {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bastion-read-'))
     const out = await pullPath({ remotePath, localDir: tmpDir, session: opts.session })
     if (!out.ok || !out.localPath) return { ok: false, message: out.message }
     const buf = fs.readFileSync(out.localPath)
-    const sha256 = sha256Hex(buf)
-    const truncated = buf.length > cap
-    const slice = truncated ? buf.subarray(0, cap) : buf
+    const total = buf.length
+
+    let from = 0
+    if (opts.tail) {
+      from = Math.max(0, total - cap)
+    } else if (opts.offset !== undefined) {
+      from = Math.max(0, Math.min(Math.floor(opts.offset), total))
+    }
+    const slice = utf8SafeSlice(buf, from, from + cap)
     const content = slice.toString('utf8')
+    const returnedBytes = slice.length
+    const truncated = returnedBytes < total
+    const sha256 = sha256Hex(slice)
+    const where = opts.tail ? `尾部 ${fmtBytes(returnedBytes)}` : opts.offset ? `从第 ${from} 字节起 ${fmtBytes(returnedBytes)}` : `前 ${fmtBytes(returnedBytes)}`
     return {
       ok: true,
       content,
-      bytes: buf.length,
+      bytes: total,
+      returnedBytes,
+      from,
       truncated,
       sha256,
       message:
         (truncated
-          ? `⚠️ 文件 ${fmtBytes(buf.length)}，只回了前 ${fmtBytes(cap)}（要全部就把 maxBytes 调大，或分段读）\n`
-          : '') + `sha256: ${sha256}\n`
+          ? `⚠️ 文件 ${fmtBytes(total)}，只回了${where}（要更多就传 maxBytes / offset，或用 tail:true 看尾部）\n`
+          : `文件 ${fmtBytes(total)}（全部返回）\n`) +
+        `sha256: ${sha256}（这一段内容的哈希；整份文件的总大小见上）\n`
     }
   } catch (e) {
     return { ok: false, message: `❌ 读远端文件失败：${(e as Error).message}` }

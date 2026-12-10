@@ -955,6 +955,8 @@ export async function writeFile(input: {
 export async function readFile(input: {
   path?: string
   maxBytes?: number
+  tail?: boolean
+  offset?: number
   session?: string
   terminal?: string
   clientId?: string
@@ -973,7 +975,13 @@ export async function readFile(input: {
   const guard = menuGuard(found.name, found.term)
   if (guard) return guard
   const out = await found.term.withTransferLock('读取', () =>
-    readTextRemote({ remotePath, maxBytes: input.maxBytes, session: transferSessionOf(found.term, found.name) })
+    readTextRemote({
+      remotePath,
+      maxBytes: input.maxBytes,
+      tail: input.tail,
+      offset: input.offset,
+      session: transferSessionOf(found.term, found.name)
+    })
   )
   if (!out.ok) return out.message
   return `${out.message}\n--- 文件内容（${remotePath}）---\n${out.content ?? ''}`

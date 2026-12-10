@@ -477,7 +477,13 @@ export class CliHost {
         if (!remotePath) return '错误：需要 path（远端绝对路径）'
         const e = self.resolve(input)
         if ('error' in e) return e.error
-        const out = await readTextRemote({ remotePath, maxBytes: input.maxBytes, session: self.transferSession(e) })
+        const out = await readTextRemote({
+          remotePath,
+          maxBytes: input.maxBytes,
+          tail: input.tail,
+          offset: input.offset,
+          session: self.transferSession(e)
+        })
         if (!out.ok) return out.message
         return `${out.message}\n--- 文件内容（${remotePath}）---\n${out.content ?? ''}`
       },
