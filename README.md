@@ -542,6 +542,30 @@ See "systemctl status myapp.service" and "journalctl -xe" for details.
 
 > 以前直连也走堡垒机菜单那套，于是白等一个永远不出现的选机菜单、还把档案里的 host 当成目标机 IP 打进已经进去的 shell；更糟的是 `hosts` 为空时整个任务**静默什么都不做**（报告显示 0/0）。现在 `hosts` 为空会直接报错说明原因。
 
+## 用系统 SSH agent（1Password / OpenSSH / Pageant）
+
+如果你把私钥放在 **1Password**（或 Windows OpenSSH agent、PuTTY 的 Pageant）里，**不用把私钥导出来**：
+建一个**密钥认证**的档案、**私钥路径留空**，连接时会自动用系统 agent，密码管理器自己弹一次授权
+（1Password 那个「允许 Windows Terminal 使用 SSH key」就是它）。
+
+| 平台 | 我们找的 agent |
+|---|---|
+Windows | `\\.\pipe\openssh-ssh-agent`（**1Password 和 Windows OpenSSH 都用这个命名管道**），找不到再试 Pageant |
+macOS | 1Password 的 socket（`~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock`）、`SSH_AUTH_SOCK` |
+Linux | `~/.1password/agent.sock`、`SSH_AUTH_SOCK`、`/run/user/<uid>/openssh_agent` |
+
+设置步骤（1Password 为例）：
+
+1. 1Password → Settings → Developer → 打开 **Use the SSH agent**（Windows 上它会接管上面的命名管道）；
+2. 档案里认证方式选**密钥**，**不要填私钥路径**（填了就用文件，不走 agent）；
+3. 连接 → 1Password 弹授权框（可以勾"批准所有应用程序"，或每次问）。
+
+想指定别的 agent：设环境变量 `BASTIONSHELL_SSH_AGENT=<socket/管道路径>`（最优先），
+或者让 `SSH_AUTH_SOCK` 生效。agent 连不上时不会静默降级，会明确报错。
+
+> ⚠️ 这条只管**直连档案**。堡垒机档案是「密码 + MFA」，MFA 必须人工在终端里输，agent 帮不上
+> （也不会因此少一步认证）。另外：agent 里的私钥**不在我们进程里**，我们只是把"用哪个 agent"告诉 ssh2。
+
 ## 堡垒机菜单识别
 
 连接目标机时要过堡垒机的选机/选用户菜单。以前这步是**固定等待**（等 800ms → 输 IP → 等 1500ms → 选用户 → 等 2000ms），网络慢一拍就错位：IP 打进一半、用户序号发给了还没画完的菜单。而这条路径是 AI 连接、批量部署、批量连接**共用**的。

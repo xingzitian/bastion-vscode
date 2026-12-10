@@ -9,6 +9,7 @@ import { mfaCellsFull, pad2 } from './core/format';
 import { isPasswordPrompt, resolvePasswordPrompts } from './core/recognize';
 import { isAuthFailure } from './core/authError';
 import { forgetConnection } from './core/connectionPool';
+import { pickAgent, shouldTryAgent } from './core/sshAgent';
 import { MfaWaitCounter } from './core/mfaWait';
 
 /** MFA 倒计时：显示在状态栏 mfa 槽位（右下角），提示 TOTP 动态码剩余有效期 */
@@ -256,6 +257,15 @@ export class SharedConnection {
     }
     if (password) {
       config.password = password;
+    }
+    // 没密码、也没私钥：试着用**系统 SSH agent**（1Password / OpenSSH / Pageant）。
+    // 私钥留在密码管理器里，由它弹一次授权 —— 1Password 那个「允许 … 使用 SSH key」就是这一步。
+    if (!password && !config.privateKey && shouldTryAgent(profile)) {
+      const agent = pickAgent();
+      if (agent) {
+        config.agent = agent.path;
+        log(`用系统 SSH agent 认证：${agent.label}`);
+      }
     }
 
     try {

@@ -11,6 +11,7 @@
 import * as crypto from 'node:crypto'
 import * as fs from 'node:fs'
 import { Client, type ClientChannel, type ConnectConfig } from 'ssh2'
+import { pickAgent } from '../core/sshAgent'
 import { describeDisconnect } from '../core/disconnect'
 import {
   appendKnownHost,
@@ -25,6 +26,8 @@ import type { ShellChannel } from './session'
 export interface ConnectOptions {
   /** 密码：只在内存里用（CLI 交互输入）；密钥认证时不需要 */
   password?: string
+  /** 系统 SSH agent 路径（默认自动探测；传空串 = 不要用 agent） */
+  agent?: string
   /** 主机指纹策略（默认 known_hosts：首次记录，之后必须一致） */
   hostKey?: HostKeyPolicy
   /** known_hosts 文件路径（默认 ~/.ssh/known_hosts） */
@@ -105,12 +108,23 @@ export function connectProfile(profile: EngineProfile, opts: ConnectOptions = {}
       return false
     }
   }
-  if (profile.authMethod === 'key') {
-    if (!profile.privateKeyPath) throw new Error(`档案「${profile.name}」是密钥认证，但没写 privateKeyPath`)
+  if (profile.authMethod === 'key' && profile.privateKeyPath) {
     cfg.privateKey = fs.readFileSync(profile.privateKeyPath)
     if (opts.password) cfg.passphrase = opts.password
+  } else if (profile.authMethod === 'key') {
+    // 密钥认证但没填私钥路径：密钥在系统 agent 里（1Password / OpenSSH / Pageant）。
+    const agent = opts.agent === '' ? null : opts.agent ? { path: opts.agent, label: opts.agent } : pickAgent()
+    if (!agent) {
+      throw new Error(
+        '这个档案是密钥认证，但没写 privateKeyPath；也没找到可用的 SSH agent（1Password / OpenSSH / Pageant）'
+      )
+    }
+    cfg.agent = agent.path
+    log(`用系统 SSH agent 认证：${agent.label}`)
   } else {
-    if (!opts.password) throw new Error('这个档案是密码认证：CLI 需要一次密码（不会落盘）')
+    if (!opts.password) {
+      throw new Error('这个档案是密码认证：CLI 需要一次密码（不会落盘）')
+    }
     cfg.password = opts.password
   }
 

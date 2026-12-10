@@ -1,3 +1,26 @@
+## 0.4.5
+
+### 新增：用系统 SSH agent 认证（1Password / OpenSSH / Pageant）
+
+私钥放在密码管理器里，**不用导出来**：
+
+- 建一个**密钥认证**的档案、**私钥路径留空** → 连接时自动用系统 agent；
+- Windows 找 `\\.\pipe\openssh-ssh-agent`（**1Password 和 Windows OpenSSH 共用这个命名管道**），
+  找不到再试 Pageant；macOS 找 1Password 的 socket；Linux 找 `~/.1password/agent.sock` 与 `SSH_AUTH_SOCK`；
+- 授权框由**密码管理器自己弹**（1Password 那句「允许 … 使用 SSH key」），私钥不进我们的进程；
+- 想指定别的 agent：`BASTIONSHELL_SSH_AGENT=<路径>`（最优先）或 `SSH_AUTH_SOCK`；
+- 连不上就明确报错，不会静默降级成密码。
+
+**密码档案不会自动走 agent** —— 否则该问密码的时候会突然冒一个 1Password 授权框，用户不知道在问什么。
+堡垒机档案（密码 + MFA）也不用 agent：MFA 只能人工输。
+
+CLI 侧同样生效：`engine/connect` 在「密钥认证但没写私钥路径」时用 agent，也可以 `--agent <路径>` 覆盖
+（空串 = 不用 agent）。
+
+### 测试
+
+884 项（新增 6 条：Windows 管道/Pageant、macOS 与 Linux 路径不串平台、`SSH_AUTH_SOCK`/`BASTIONSHELL_SSH_AGENT` 优先级、
+`pickAgent` 跳过不存在的 socket 但**必须尝试命名管道**、`shouldTryAgent` 只对"密钥但没路径"成立）。
 ## 0.4.4
 
 > 0.4.3 上线后的边界反馈（另一个 AI 实测出来的），都是"文档没说清"级别的小事 —— 但既然会让人困惑，就说明白。
