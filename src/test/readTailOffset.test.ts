@@ -73,3 +73,23 @@ test('读不存在的文件：给出可读原因（不冒内部错误）', async
   assert.equal(out.ok, false)
   assert.match(out.message, /No such file|读不到/)
 })
+
+test('tail 与 offset 同时给：直接报错（不静默选一个）', async () => {
+  const out = await readTextRemote({ session: sftpSession('x'.repeat(5000)), remotePath: '/tmp/x', tail: true, offset: 10 })
+  assert.equal(out.ok, false)
+  assert.match(out.message, /只能二选一/)
+})
+
+test('maxBytes 小于 1024：按 1024 处理，并在返回里当面说清（不再静默抬高）', async () => {
+  const out = await readTextRemote({ session: sftpSession('y'.repeat(5000)), remotePath: '/tmp/y', maxBytes: 200 })
+  assert.equal(out.ok, true, out.message)
+  assert.equal(out.returnedBytes, 1024)
+  assert.match(out.message, /maxBytes=200 小于下限/)
+})
+
+test('大小显示：人类可读 + 精确字节都给（避免"上面 211 KB、下面 1023 B"的割裂）', async () => {
+  const out = await readTextRemote({ session: sftpSession('z'.repeat(5000)), remotePath: '/tmp/z', maxBytes: 2048 })
+  assert.equal(out.ok, true, out.message)
+  assert.match(out.message, /字节/, '要带精确字节')
+  assert.match(out.message, /4\.9 KB|5000 字节/, '总大小要能看出来')
+})

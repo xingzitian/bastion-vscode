@@ -600,7 +600,14 @@ export async function readTextRemote(opts: {
   if (!remotePath.startsWith('/')) {
     return { ok: false, message: `错误：remotePath 要写绝对路径（收到 ${remotePath}）` }
   }
-  const cap = Math.max(1024, opts.maxBytes ?? 32 * 1024)
+  // 两个一起给会让人猜不出到底读了哪一段 —— 直接报错，比静默选一个安全
+  if (opts.tail && opts.offset !== undefined) {
+    return { ok: false, message: '错误：tail 和 offset 只能二选一（tail 看尾部，offset 从中间开始）' }
+  }
+  // maxBytes 有 1024 字节下限（防呆：传个 10 字节读不到任何有用的东西）—— 用户传小了要**当面说清**
+  const requested = opts.maxBytes
+  const cap = Math.max(1024, requested ?? 32 * 1024)
+  const floorNote = requested !== undefined && requested < 1024 ? `（你传的 maxBytes=${requested} 小于下限，已按 1024 字节处理）\n` : ''
   let tmpDir: string | null = null
   try {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bastion-read-'))
@@ -620,7 +627,11 @@ export async function readTextRemote(opts: {
     const returnedBytes = slice.length
     const truncated = returnedBytes < total
     const sha256 = sha256Hex(slice)
-    const where = opts.tail ? `尾部 ${fmtBytes(returnedBytes)}` : opts.offset ? `从第 ${from} 字节起 ${fmtBytes(returnedBytes)}` : `前 ${fmtBytes(returnedBytes)}`
+    const where = opts.tail
+      ? `尾部 ${fmtBytes(returnedBytes)}（${returnedBytes} 字节）`
+      : opts.offset !== undefined
+        ? `从第 ${from} 字节起 ${fmtBytes(returnedBytes)}（${returnedBytes} 字节）`
+        : `前 ${fmtBytes(returnedBytes)}（${returnedBytes} 字节）`
     return {
       ok: true,
       content,
@@ -630,9 +641,13 @@ export async function readTextRemote(opts: {
       truncated,
       sha256,
       message:
+        floorNote +
         (truncated
-          ? `⚠️ 文件 ${fmtBytes(total)}，只回了${where}（要更多就传 maxBytes / offset，或用 tail:true 看尾部）\n`
-          : `文件 ${fmtBytes(total)}（全部返回）\n`) +
+          ? `⚠️ 文件 ${fmtBytes(total)}（${total} 字节），只回了${where}（要更多就传 maxBytes / offset，或用 tail:true 看尾部）\n`
+          : `文件 ${fmtBytes(total)}（${total} 字节，全部返回）\n`) +
+        (returnedBytes < cap
+          ? `（${returnedBytes} 略小于上限 ${cap}：截断点回退到了 UTF-8 字符边界，避免切出半个汉字）\n`
+          : '') +
         `sha256: ${sha256}（这一段内容的哈希；整份文件的总大小见上）\n`
     }
   } catch (e) {
