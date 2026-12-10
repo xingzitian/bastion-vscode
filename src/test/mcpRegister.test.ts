@@ -17,8 +17,11 @@ import { configValues, fireConfigChange } from '../testkit/vscode-stub'
 // 必须在加载被测模块之前把 HOME 指到临时目录：端点信息会写 ~/.bastionshell/mcp.json
 const home = useTempHome()
 // 用一个固定的高位随机端口：既贴近真实（默认 39311 也是固定端口），又不和开发机上
-// 真在跑的 VS Code 抢端口。49152 以上是动态端口区，撞上的概率可以忽略。
-const TEST_PORT = 49152 + Math.floor(Math.random() * 15000)
+// 真在跑的 VS Code 抢端口。
+// ⚠️ 别用 49152+：那是 Windows 的**临时端口区**，随便一个出站连接就可能占掉它；
+// 绑不上会**同时挂 5 条测试**（0.3.x 起一直偶发，2026-12-10 才定位到是这个原因）。
+// 20000–31000 在 Windows / Linux 两边都不属于临时端口区。
+const TEST_PORT = 20000 + Math.floor(Math.random() * 11000)
 configValues.set('bastion.mcpPort', TEST_PORT)
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires

@@ -159,9 +159,26 @@ test('用户名预填：CredUI 要收到当前 Windows 账号（域\\用户名�
   const s = sys.buildWindowsPasswordAuthScript()
   assert.ok(s.includes('CredPackAuthenticationBuffer'), '要用 CredPackAuthenticationBuffer 才能预填用户名')
   assert.ok(s.includes('$env:BASTION_AUTH_USER'), '预填的用户名从环境变量来（不拼进脚本）')
-  const name = sys.windowsAccountName()
-  assert.ok(name.length > 0, '这台机器上应该取得到 USERNAME')
-  assert.ok(!name.includes(' '), `账号名里不该有空格：${name}`)
+
+  // ⚠️ 不要断言"这台机器上能取到 USERNAME"：CI 跑在 Linux 上，那里根本没有这个变量
+  // （2026-12-10 就是这么把 CI 弄红的）。改成**注入环境变量**验证逻辑本身。
+  const saved = { u: process.env.USERNAME, d: process.env.USERDOMAIN }
+  try {
+    process.env.USERNAME = 'alice'
+    process.env.USERDOMAIN = 'DESKTOP-X'
+    assert.equal(sys.windowsAccountName(), 'DESKTOP-X\\alice', '应当拼成 域\\用户名')
+
+    process.env.USERDOMAIN = ''
+    assert.equal(sys.windowsAccountName(), 'alice', '没有域时只给用户名')
+
+    delete process.env.USERNAME
+    assert.equal(sys.windowsAccountName(), '', '没有用户名时返回空串（对话框只是不预填，不影响验证）')
+  } finally {
+    if (saved.u === undefined) delete process.env.USERNAME
+    else process.env.USERNAME = saved.u
+    if (saved.d === undefined) delete process.env.USERDOMAIN
+    else process.env.USERDOMAIN = saved.d
+  }
 })
 
 // ── macOS：没有预编译二进制时，首次使用现场编译 ──
