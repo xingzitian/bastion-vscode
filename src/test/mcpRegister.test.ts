@@ -34,8 +34,16 @@ interface Captured {
   id: string
   provider: {
     provideMcpServerDefinitions: () => Promise<unknown[]>
+    resolveMcpServerDefinition?: (server: unknown) => Promise<unknown>
     onDidChangeMcpServerDefinitions?: (cb: () => void) => { dispose(): void }
   }
+}
+
+interface FakeDef {
+  label: string
+  uri: { toString(): string }
+  headers: Record<string, string>
+  version?: string
 }
 
 const captured: Captured[] = []
@@ -159,4 +167,33 @@ test('关掉 bastion.mcpEnabled → 不启动端点、provider 交回空列表�
   configValues.set('bastion.mcpEnabled', true)
   const h = await ensureMcpServer()
   assert.ok(h, '开关切回来应当能重新启动')
+})
+
+test('resolveMcpServerDefinition：端点被停掉后，它会重新拉起并交回**当前** token', async () => {
+  // 先确保 provider 已注册、端点活着
+  assert.ok(captured.length > 0, '前面的测试应当已经注册过 provider')
+  const provider = captured[captured.length - 1].provider
+  assert.equal(typeof provider.resolveMcpServerDefinition, 'function', '必须实现 resolve 钩子')
+
+  await stopMcp()
+  assert.equal(mcpEndpoint(), undefined, '停掉之后不该还有端点')
+
+  const resolved = (await provider.resolveMcpServerDefinition!({})) as FakeDef | undefined
+  assert.ok(resolved, 'resolve 应当把端点拉起来，而不是返回 undefined')
+  const live = mcpEndpoint()
+  assert.ok(live, 'resolve 之后端点必须真的在跑')
+  assert.equal(resolved!.uri.toString(), live!.url, '交回的 URL 必须是当前活着的那个')
+  assert.equal(resolved!.headers.Authorization, `Bearer ${live!.token}`, 'token 也必须当前有效（否则客户端 401）')
+})
+
+test('resolveMcpServerDefinition：设置里关掉 MCP 时返回 undefined（不启动服务）', async () => {
+  const provider = captured[captured.length - 1].provider
+  configValues.set('bastion.mcpEnabled', false)
+  try {
+    const r = await provider.resolveMcpServerDefinition!({})
+    assert.equal(r, undefined, '关掉之后不该启动 MCP 服务')
+  } finally {
+    configValues.set('bastion.mcpEnabled', true)
+    await ensureMcpServer()
+  }
 })

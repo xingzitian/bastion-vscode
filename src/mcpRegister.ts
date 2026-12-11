@@ -654,6 +654,23 @@ export function registerMcp(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     lm.registerMcpServerDefinitionProvider(MCP_PROVIDER_ID, {
       onDidChangeMcpServerDefinitions: changeEmitter.event,
+      /**
+       * VS Code 真要**启动**这个服务时会调这里（文档明确说：此时可以做事，包括需要用户交互的事）。
+       *
+       * 我们用它做两件事：
+       *   1. 端点可能还没起（刚改过设置 / 刚重载扩展）→ 这里确保它起来；
+       *   2. 交回**当前**的 URL 和 token —— 不复用它手里那份可能过期的定义，
+       *      否则端点重启后客户端拿着旧 token，工具调用一水 401，还很难看出原因。
+       */
+      resolveMcpServerDefinition: async () => {
+        if (!mcpEnabled()) return undefined
+        const live = await ensureMcpServer()
+        if (!live) {
+          log(`MCP：resolve 时端点没起（${lastError || '未知原因'}）—— 不启动`)
+          return undefined
+        }
+        return new Ctor('BastionShell', vscode.Uri.parse(live.url), { Authorization: `Bearer ${live.token}` }, serverVersion)
+      },
       provideMcpServerDefinitions: async () => {
         if (!mcpEnabled()) return []
         const h = await ensureMcpServer()

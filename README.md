@@ -8,7 +8,7 @@
 [![license](https://img.shields.io/github/license/xingzitian/bastion-vscode?color=blue)](LICENSE)
 [![last commit](https://img.shields.io/github/last-commit/xingzitian/bastion-vscode)](https://github.com/xingzitian/bastion-vscode/commits/main)
 
-[![VS Code](https://img.shields.io/badge/VS%20Code-%5E1.99.0-007ACC?logo=visualstudiocode&logoColor=white)](https://code.visualstudio.com/)
+[![VS Code](https://img.shields.io/badge/VS%20Code-%5E1.101.0-007ACC?logo=visualstudiocode&logoColor=white)](https://code.visualstudio.com/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![ssh2](https://img.shields.io/badge/SSH-ssh2-4B5563)](https://github.com/mscdex/ssh2)
 [![ZMODEM](https://img.shields.io/badge/%E4%BC%A0%E8%BE%93-rz%2Fsz%20(ZMODEM)-4B5563)](#传输进度与历史)
@@ -1040,7 +1040,7 @@ modern（带 `_meta` 版本 / 版本头） | 结果带 `resultType:"complete"`�
 （VS Code 用 `servers`，CodeBuddy / Trae / Cline 等用 `mcpServers`，两者都给你）。
 
 - **只监听 `127.0.0.1`**，并且需要 token（存在 `~/.bastionshell/mcp.json`，权限 0600；删掉文件即换新 token）。
-- **自动注册需要 VS Code 1.101+**（`lm.registerMcpServerDefinitionProvider` 从那时起稳定）；更老的版本不会报错，只是这一条不生效，命令「查看 MCP 端点」仍然能拿到 URL/token 手动配置。
+- **需要 VS Code 1.101+**（MCP 自动注册的两个钩子从那时起定稿）；`engines.vscode` 也定在 `^1.101.0`（`@types/vscode` 不能高于它，vsce 会拦）。更老的 VS Code 装不上 0.4.12+，但旧版本扩展仍可用。
 - **端口和 token 固定**（默认端口 39311），所以外部客户端里粘一次的配置**一直有效**；端口被占时自动退到随机端口并在日志里说明。
 - **它不自己持有 SSH**：服务只是个「遥控器」，真正的会话在 VS Code 的扩展宿主里 —— 所以 **VS Code 得开着**，MFA 也仍然由你手动完成。
 - **安全策略和人类/AI 那两条路完全一致**：命中高危规则的命令**一律拒绝**；只读工具带 `readOnlyHint`（客户端不弹确认），`exec` / `connect` 由客户端弹确认。

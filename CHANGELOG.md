@@ -1,3 +1,36 @@
+## 0.4.12
+
+### 跟进 VS Code 新版本：`engines.vscode` / `@types/vscode` 一起定到 1.101
+
+你装的是 **1.149.0**，而我们开发用的类型定义停在 1.136、`engines` 写着 `^1.99.0` —— 新 API 编译器看不见。
+
+**这里有个硬约束**（vsce 打包会拦）：`@types/vscode` **不能高于** `engines.vscode`。所以「升级类型」必然
+同时抬最低 VS Code 版本。权衡后定在 **1.101**：
+
+- 这是我们 **MCP 自动注册**所需的最低版本（`lm.registerMcpServerDefinitionProvider` + `resolveMcpServerDefinition` 都在 1.101 定型）；
+- 比抬到 1.146 的代价小得多（1.146 会把 1.101–1.145 的用户全砍掉）；
+- `engines.vscode` 与 `@types/vscode` 都是 `1.101.0`，vsce 打包通过。
+
+> 代价：**VS Code < 1.101 的用户收不到更新**（他们手上的旧版本仍可用）。如果你更看重覆盖面，
+> 可以把两者一起退回 `1.99`，但那样 `resolveMcpServerDefinition` 只能靠手写类型断言。
+
+
+
+### 新增：实现 `resolveMcpServerDefinition`（MCP 提供者的第二个钩子）
+
+以前只实现 `provideMcpServerDefinitions`（把 URL+token 交给 VS Code 就完了）。问题是：
+
+- 端点可能**还没起**（刚改过设置、刚重载扩展）→ VS Code 拿着定义去连，连不上；
+- 端点**重启过**（token 变了）→ VS Code 手里还是旧 token，工具调用一水 401，而且很难看出原因。
+
+现在 VS Code 在"真要启动服务"时会调 `resolveMcpServerDefinition`，我们在这个时机：
+
+1. `ensureMcpServer()` **确保端点活着**（没起就拉起来）；
+2. 交回**当前**的 URL 和 token，而不是复用它手里那份可能过期的定义；
+3. 设置里关掉 MCP 时返回 `undefined` —— 明确告诉 VS Code"别启动"。
+
+测试（新增 2 条）：端点被停掉后 `resolve` 能把它重新拉起并给出**当前有效**的 token；
+关掉 `bastion.mcpEnabled` 时 `resolve` 返回 `undefined`。
 ## 0.4.11
 
 ### 改：UI 文案里的「堡垒机会话」统一成「会话」
