@@ -85,8 +85,10 @@ export function updateStatusBar(): void {
   if (n === 0) {
     setSlot('session', {
       text: '$(plug) Bastion 未连接',
-      tooltip: '点击连接堡垒机',
-      command: 'bastion.connect'
+      // 状态指示不该"点一下就发起动作"：以前点它直接弹连接流程，
+      // 想看看侧边栏/档案也得先走一遍连接。现在只负责把侧边栏打开。
+      tooltip: '点击打开 BastionShell 侧边栏（不会新建连接）',
+      command: 'bastion.revealSidebar'
     })
     return
   }

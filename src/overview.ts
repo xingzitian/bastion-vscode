@@ -423,6 +423,14 @@ export function buildOverviewHtml(cspSource: string): string {
   }
   h2:first-child { margin-top: 4px; }
   .empty { opacity: .55; font-style: italic; padding: 4px 0; }
+  /* 会话列表自己滚：8 条会话时不再把下面「AI 与会话 / 传输」挤出屏幕。
+     高度用 vh 跟着面板走；卡片本身不加 max-height（否则每张卡都要单独滚，更乱）。 */
+  .scroll {
+    max-height: 46vh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-right: 2px;
+  }
   .card {
     border: 1px solid var(--vscode-panel-border, rgba(128,128,128,.35));
     border-radius: 5px; padding: 7px 8px; margin-bottom: 6px;
@@ -492,6 +500,7 @@ export function buildOverviewHtml(cspSource: string): string {
     if (!s.sessions.length) {
       parts.push('<div class="empty">还没有会话</div>');
     } else {
+      parts.push('<div class="scroll">');
       for (const x of s.sessions) {
         const state = x.ready
           ? '<span class="badge ok">已认证</span>'
@@ -515,6 +524,7 @@ export function buildOverviewHtml(cspSource: string): string {
             btn('关闭', { type: 'closeSession', no: x.no }) +
           '</div></div>');
       }
+      parts.push('</div>');
     }
 
     // ── AI 与会话：谁有多大的权限、绑在哪条会话上（不能只藏在状态栏里）──
