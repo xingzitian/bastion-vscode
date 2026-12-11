@@ -10,6 +10,7 @@ import { isPasswordPrompt, resolvePasswordPrompts } from './core/recognize';
 import { isAuthFailure } from './core/authError';
 import { forgetConnection } from './core/connectionPool';
 import { pickAgent, shouldTryAgent } from './core/sshAgent';
+import { classifyKeyPath } from './core/sshKeyPath';
 import { MfaWaitCounter } from './core/mfaWait';
 
 /** MFA 倒计时：显示在状态栏 mfa 槽位（右下角），提示 TOTP 动态码剩余有效期 */
@@ -245,7 +246,9 @@ export class SharedConnection {
       keepaliveInterval: 30000, // 空闲保活，防止断连
       tryKeyboard: true, // 关键：允许 keyboard-interactive（堡垒机 MFA 必需）
     };
-    if (profile.authMethod === 'key' && profile.privateKeyPath) {
+    // 私钥路径分三种：空（用 agent）/ 公钥（多半是填错了）/ 真私钥
+    const keyKind = profile.authMethod === 'key' ? classifyKeyPath(profile.privateKeyPath).kind : 'none';
+    if (keyKind === 'private' && profile.privateKeyPath) {
       try {
         config.privateKey = fs.readFileSync(profile.privateKeyPath);
         if (passphrase) {
@@ -254,17 +257,28 @@ export class SharedConnection {
       } catch (e) {
         this.readyReject?.(e as Error);
       }
+    } else if (keyKind === 'public') {
+      // 填的是 .pub：ssh2 会报「privateKey value does not contain a (valid) private key」，
+      // 而用户完全看不出是"填错文件了"。这里当成"想用 agent"，并把原因写进日志。
+      log(`私钥路径指向的是公钥（${profile.privateKeyPath}）—— 改用系统 SSH agent`);
     }
     if (password) {
       config.password = password;
     }
     // 没密码、也没私钥：试着用**系统 SSH agent**（1Password / OpenSSH / Pageant）。
     // 私钥留在密码管理器里，由它弹一次授权 —— 1Password 那个「允许 … 使用 SSH key」就是这一步。
-    if (!password && !config.privateKey && shouldTryAgent(profile)) {
+    if (!password && !config.privateKey && (keyKind === 'public' || shouldTryAgent(profile))) {
       const agent = pickAgent();
       if (agent) {
         config.agent = agent.path;
         log(`用系统 SSH agent 认证：${agent.label}`);
+      } else if (keyKind === 'public') {
+        this.readyReject?.(
+          new Error(
+            `私钥路径填的是公钥（${profile.privateKeyPath}）—— 私钥文件不该填 .pub；` +
+              '如果用 1Password / OpenSSH agent，请把「私钥路径」清空，并确认 agent 已启动'
+          )
+        );
       }
     }
 

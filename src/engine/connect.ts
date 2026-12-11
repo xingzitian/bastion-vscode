@@ -12,6 +12,7 @@ import * as crypto from 'node:crypto'
 import * as fs from 'node:fs'
 import { Client, type ClientChannel, type ConnectConfig } from 'ssh2'
 import { pickAgent } from '../core/sshAgent'
+import { classifyKeyPath } from '../core/sshKeyPath'
 import { describeDisconnect } from '../core/disconnect'
 import {
   appendKnownHost,
@@ -108,15 +109,21 @@ export function connectProfile(profile: EngineProfile, opts: ConnectOptions = {}
       return false
     }
   }
-  if (profile.authMethod === 'key' && profile.privateKeyPath) {
+  const keyKind = profile.authMethod === 'key' ? classifyKeyPath(profile.privateKeyPath).kind : 'none'
+  if (keyKind === 'private' && profile.privateKeyPath) {
     cfg.privateKey = fs.readFileSync(profile.privateKeyPath)
     if (opts.password) cfg.passphrase = opts.password
   } else if (profile.authMethod === 'key') {
+    if (keyKind === 'public') {
+      log(`私钥路径指向的是公钥（${profile.privateKeyPath}）—— 改用系统 SSH agent`)
+    }
     // 密钥认证但没填私钥路径：密钥在系统 agent 里（1Password / OpenSSH / Pageant）。
     const agent = opts.agent === '' ? null : opts.agent ? { path: opts.agent, label: opts.agent } : pickAgent()
     if (!agent) {
       throw new Error(
-        '这个档案是密钥认证，但没写 privateKeyPath；也没找到可用的 SSH agent（1Password / OpenSSH / Pageant）'
+        keyKind === 'public'
+          ? `私钥路径填的是公钥（${profile.privateKeyPath}）—— .pub 不能当私钥用；如果用 1Password / OpenSSH agent，请把 privateKeyPath 清空`
+          : '这个档案是密钥认证，但没写 privateKeyPath；也没找到可用的 SSH agent（1Password / OpenSSH / Pageant）'
       )
     }
     cfg.agent = agent.path

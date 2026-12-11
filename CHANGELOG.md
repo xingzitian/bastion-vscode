@@ -1,3 +1,24 @@
+## 0.4.7
+
+### 修复：填了 `.pub`（公钥）时报「privateKey value does not contain a (valid) private key」
+
+真机（2026-12-11）：1Password 用户把 `sakis2026-1password.pub` 填进了「私钥路径」，
+连接报的是 ssh2 的内部错误 —— 完全看不出"你填的是公钥"。
+
+现在：
+
+- **公钥当公钥处理**：路径以 `.pub` 结尾、或者文件内容以 `ssh-ed25519 AAAA…` / `ssh-rsa AAAA…` 开头
+  → 不当私钥读，**自动走系统 SSH agent**（1Password 那条路），日志里写清"私钥路径指向的是公钥"；
+- **agent 也没有**时，报的是人话：「私钥路径填的是公钥（…）—— .pub 不能当私钥用；如果用 1Password / OpenSSH agent，请把 privateKeyPath 清空」；
+- **新建档案的向导**也拦一下：选到 `.pub` 会提示「这是公钥，不能用来登录」，给两个按钮：
+  「重新选私钥」/「留空（用 agent）」；
+- CLI 侧同样生效（`engine/connect`）。
+
+> 记住一句话：**用 agent 就把「私钥路径」留空**。留空 = 交给 1Password/OpenSSH，填了 = 读那个文件。
+
+### 测试
+
+888 项（新增 4 条：`.pub` 后缀、OpenSSH 公钥内容、三种分类、改名后的公钥文件也认）。
 ## 0.4.6
 
 ### 新增：「streamableHttp」类型的配置片段（给类型下拉只有这几种的客户端）

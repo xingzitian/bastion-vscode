@@ -6,6 +6,7 @@
  */
 
 import * as vscode from 'vscode'
+import { isPublicKeyPath } from './core/sshKeyPath'
 import { BastionTerminal, stripAnsi, shQuote, type ScreenMark } from './terminal'
 import { ConnectionManager, SharedConnection } from './connection'
 import type { ConnectionProfile } from './profiles'
@@ -681,7 +682,26 @@ export async function createProfile(): Promise<ConnectionProfile | undefined> {
       openLabel: '选择私钥'
     })
     if (uris && uris.length > 0) {
-      profile.privateKeyPath = uris[0].fsPath
+      const picked = uris[0].fsPath
+      if (isPublicKeyPath(picked)) {
+        // 选到 .pub 是常见错误：ssh2 会报「privateKey value does not contain a (valid) private key」
+        // 而用户完全看不出原因。这里直接拦下，并说明 agent 模式的正确做法。
+        const pick = await vscode.window.showWarningMessage(
+          `这是公钥（${picked.split(/[\\/]/).pop()}），不能用来登录。` +
+            '如果用 1Password / OpenSSH 的 agent，请点「跳过」——把私钥路径留空就是 agent 模式。',
+          '重新选私钥',
+          '留空（用 agent）'
+        )
+        if (pick === '重新选私钥') {
+          const again = await vscode.window.showOpenDialog({ canSelectFiles: true, canSelectMany: false, openLabel: '选择私钥' })
+          if (again && again.length > 0 && !isPublicKeyPath(again[0].fsPath)) {
+            profile.privateKeyPath = again[0].fsPath
+          }
+        }
+        // 选"留空（用 agent）"或取消 → privateKeyPath 保持不设置
+      } else {
+        profile.privateKeyPath = picked
+      }
     }
   }
 
