@@ -88,3 +88,23 @@ test('渲染出来的 HTML 里 div 标签是配平的', () => {
   const close = (html.match(/<\/div>/g) ?? []).length
   assert.equal(open, close, `<div> 开合数量不一致：${open} vs ${close}`)
 })
+
+test('快捷操作置顶：新建连接 / 连接 / 复制 MCP 配置 / 凭据 都在面板里（不再只藏在命令面板）', () => {
+  assert.match(html, /<h2>快捷操作<\/h2>/, '要有一块显眼的快捷操作')
+  assert.match(html, /addProfile/, '新建连接要走 addProfile')
+  assert.match(html, /newConnection/, '连接入口要在')
+  assert.match(html, /copyMcp/, '复制 MCP 配置要在')
+  assert.match(html, /credentials/, '凭据入口要在')
+  // 置顶：快捷操作必须在「会话」之前
+  const qa = html.indexOf('<h2>快捷操作</h2>')
+  const sess = html.indexOf("'<h2>会话 '")
+  assert.ok(qa >= 0 && sess > qa, '快捷操作应当在会话列表之前')
+})
+
+test('底部只留「开关」：状态类动作不再和「动作」混在一起', () => {
+  assert.match(html, /<h2>开关<\/h2>/, '底部要明确叫开关')
+  // 动作类不应该再出现在底部块里（只能出现在顶部 qa 里一次）
+  const bottom = html.slice(html.indexOf('<h2>开关</h2>'))
+  assert.ok(!bottom.includes('新建连接'), '新建连接属于动作，不该混进开关')
+  assert.ok(!bottom.includes('传输历史'), '传输历史属于动作，不该混进开关')
+})

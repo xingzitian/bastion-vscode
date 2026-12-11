@@ -218,6 +218,13 @@ export async function stopMcp(): Promise<void> {
 }
 
 /** 当前端点（没起来时返回 undefined） */
+/** 给别的模块（右侧面板的「复制 MCP 配置」）用的 streamableHttp 片段 */
+export function mcpStreamableHttpConfig(): { ok: true; json: string } | { ok: false; error: string } {
+  const h = mcpEndpoint()
+  if (!h) return { ok: false, error: 'MCP 端点没起来（先打开设置里的 bastion.mcpEnabled）' }
+  return { ok: true, json: streamableHttpSnippet(h.url, h.token) }
+}
+
 export function mcpEndpoint(): { url: string; token: string; port: number } | undefined {
   return handle ? { url: handle.url, token: handle.token, port: handle.port } : undefined
 }

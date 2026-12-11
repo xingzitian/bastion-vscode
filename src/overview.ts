@@ -1,4 +1,5 @@
 import * as vscode from 'vscode'
+import { mcpStreamableHttpConfig } from './mcpRegister'
 import { terminals, getBroadcastTargets, setBroadcastTargets, clearBroadcast, getBroadcastMode, BROADCAST_MODE_LABEL } from './state'
 import type { BastionTerminal } from './terminal'
 import { getActiveTransfers, getTransferHistory } from './transfer'
@@ -246,6 +247,22 @@ async function runAction(name: string): Promise<void> {
     case 'openTransferHistory':
       await vscode.commands.executeCommand('bastion.showTransferHistory')
       break
+    case 'addProfile':
+      await vscode.commands.executeCommand('bastion.addProfile')
+      break
+    case 'copyMcp': {
+      const r = mcpStreamableHttpConfig()
+      if (!r.ok) {
+        void vscode.window.showWarningMessage(r.error)
+        break
+      }
+      await vscode.env.clipboard.writeText(r.json)
+      void vscode.window.showInformationMessage('已复制 MCP 配置（streamableHttp，token 已带上）')
+      break
+    }
+    case 'credentials':
+      await vscode.commands.executeCommand('bastion.manageCredentials')
+      break
     case 'showAiAccess':
       await vscode.commands.executeCommand('bastion.aiAccess.focus')
       break
@@ -425,6 +442,20 @@ export function buildOverviewHtml(cspSource: string): string {
   .empty { opacity: .55; font-style: italic; padding: 4px 0; }
   /* 会话列表自己滚：8 条会话时不再把下面「AI 与会话 / 传输」挤出屏幕。
      高度用 vh 跟着面板走；卡片本身不加 max-height（否则每张卡都要单独滚，更乱）。 */
+  /* 快捷操作置顶：常用动作不该藏在命令面板里 */
+  .qa {
+    display: flex; flex-wrap: wrap; gap: 6px;
+    margin: 2px 0 10px;
+  }
+  .qa button { padding: 4px 9px; }
+  .qa button.primary {
+    color: var(--vscode-button-foreground, #fff);
+    background: var(--vscode-button-background, #0e70c0);
+  }
+  .qa-empty {
+    border: 1px dashed var(--vscode-panel-border, rgba(128,128,128,.35));
+    border-radius: 6px; padding: 10px; margin-bottom: 10px;
+  }
   .scroll {
     max-height: 46vh;
     overflow-y: auto;
@@ -496,9 +527,27 @@ export function buildOverviewHtml(cspSource: string): string {
   function render(s) {
     const parts = [];
 
+    // ── 快捷操作（置顶）：这些动作以前只能从命令面板找 ──
+    const qa =
+      '<div class="qa">' +
+      btn('＋ 新建连接', { type: 'action', name: 'addProfile' }, 'primary') +
+      btn('▷ 连接', { type: 'action', name: 'newConnection' }) +
+      btn('⧉ 复制 MCP 配置', { type: 'action', name: 'copyMcp' }) +
+      btn('🔑 凭据', { type: 'action', name: 'credentials' }) +
+      btn('⇄ 切换会话', { type: 'action', name: 'newSession' }) +
+      btn('↑ 上传覆盖：' + s.overwrite, { type: 'action', name: 'pickOverwrite' }) +
+      btn('📄 传输历史', { type: 'action', name: 'openTransferHistory' }) +
+      btn('🖥 打开日志', { type: 'action', name: 'openLog' }) +
+      '</div>';
+
+    parts.push('<h2>快捷操作</h2>');
+    parts.push(qa);
+
     parts.push('<h2>会话 ' + (s.sessions.length ? '(' + s.sessions.length + ')' : '') + '</h2>');
     if (!s.sessions.length) {
-      parts.push('<div class="empty">还没有会话</div>');
+      parts.push(
+        '<div class="qa-empty"><div class="sub">还没有会话 —— 新建一个连接，或点上面「连接」选已有档案。</div></div>'
+      );
     } else {
       parts.push('<div class="scroll">');
       for (const x of s.sessions) {
@@ -607,19 +656,16 @@ export function buildOverviewHtml(cspSource: string): string {
       '</div>');
     }
 
-    parts.push('<h2>快捷操作</h2>');    parts.push('<div class="actions">' +
-      btn('新建连接', { type: 'action', name: 'newConnection' }, 'primary') +
-      btn('切换会话', { type: 'action', name: 'newSession' }) +
-      btn('上传覆盖：' + s.overwrite, { type: 'action', name: 'pickOverwrite' }) +
-      btn(s.keepTerminal ? '部署后保留终端：开' : '部署后保留终端：关', { type: 'action', name: 'toggleKeepTerminal' }) +
+    // ── 开关：这些是"当前是什么状态"的东西，和上面的"动作"分开 ──
+    parts.push('<h2>开关</h2>');
+    parts.push('<div class="qa">' +
       btn(s.broadcastCount > 0 ? '广播输入：开（' + s.broadcastCount + ' 台）' : '广播输入：关', { type: 'action', name: 'toggleBroadcast' }) +
       (s.broadcastCount > 0
         ? btn('广播模式：' + s.broadcastModeLabel, { type: 'action', name: 'toggleBroadcastMode' })
         : '') +
-      btn('传输历史', { type: 'action', name: 'openTransferHistory' }) +
+      btn(s.keepTerminal ? '部署后保留终端：开' : '部署后保留终端：关', { type: 'action', name: 'toggleKeepTerminal' }) +
       btn('个人习惯', { type: 'action', name: 'openHabits' }) +
       btn('停止全部转发', { type: 'action', name: 'stopAllForwards' }) +
-      btn('打开日志', { type: 'action', name: 'openLog' }) +
     '</div>');
 
     root.innerHTML = parts.join('');
