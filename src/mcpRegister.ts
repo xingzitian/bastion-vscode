@@ -242,6 +242,22 @@ function otherClientSnippet(url: string, token: string): string {
   )
 }
 
+/**
+ * 给「类型下拉里写的是 streamableHttp」的客户端用。
+ *
+ * 有些客户端（例如某些「快速创建」面板）把传输类型枚举成 `streamableHttp`，只认这个字面量，
+ * `http` 会被当成未知类型。内容与 otherClientSnippet 完全一样，只是 type 的写法不同。
+ * 我们就是 POST /mcp + application/json，属于 Streamable HTTP 的合法子集
+ * （GET 回 405 是规范允许的，我们不做服务端主动推送）。
+ */
+function streamableHttpSnippet(url: string, token: string): string {
+  return JSON.stringify(
+    { mcpServers: { bastion: { type: 'streamableHttp', url, headers: { Authorization: `Bearer ${token}` } } } },
+    null,
+    2
+  )
+}
+
 async function copy(text: string, what: string): Promise<void> {
   await vscode.env.clipboard.writeText(text)
   vscode.window.setStatusBarMessage(`$(clippy) 已复制${what}`, 3000)
@@ -517,6 +533,12 @@ export async function showMcpInfo(): Promise<void> {
       description: 'CodeBuddy / Trae / Cline / Claude Code 等（mcpServers 段，HTTP 传输）',
       detail: '粘一次就一直有效（端口和 token 固定）；前提是本机 VS Code 开着、扩展已激活',
       act: () => copy(otherClientSnippet(h.url, h.token), '其它客户端配置片段')
+    },
+    {
+      label: '$(clippy) 复制「streamableHttp」类型配置',
+      description: '给类型下拉里写 streamableHttp 的客户端（内容与上一条相同，只是 type 的写法）',
+      detail: '我们是 POST /mcp + application/json；GET /mcp 回 405 是规范允许的（不做服务端推送）',
+      act: () => copy(streamableHttpSnippet(h.url, h.token), 'streamableHttp 配置片段')
     },
     {
       label: '$(list-unordered) 查看已注册的工具',

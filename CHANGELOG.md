@@ -1,3 +1,26 @@
+## 0.4.6
+
+### 新增：「streamableHttp」类型的配置片段（给类型下拉只有这几种的客户端）
+
+有些 MCP 客户端的「快速创建」面板把传输类型枚举成 **`streamableHttp`**（还有 stdout / sse），
+只认这个字面量 —— 我们给的是 `http`，它会说"未知类型"。
+
+命令「**BastionShell: 查看 MCP 端点**」多了一项 **复制「streamableHttp」类型配置**，
+内容与原来那条一样，只是 `type` 写成 `streamableHttp`：
+
+```json
+{ "mcpServers": { "bastion": { "type": "streamableHttp",
+  "url": "http://127.0.0.1:39311/mcp",
+  "headers": { "Authorization": "Bearer <token>" } } } }
+```
+
+**选型提示**（这个下拉里的三种）：
+
+| 客户端里的类型 | 我们支不支持 | 说明 |
+|---|---|---|
+`可流式传输的 HTTP (streamableHttp)` | ✅ **选它** | 我们是 `POST /mcp` + `application/json`，属于 Streamable HTTP 的合法子集 |
+`服务器发送事件 (sse)` | ❌ | `GET /mcp` 回 405（规范允许），我们不做服务端主动推送，没有 SSE 长连接 |
+`标准输入/输出 (stdio)` | ❌（需要桥） | 我们是 HTTP 服务。只有 stdio 的客户端要用 `npx -y mcp-remote <url> --header "Authorization: Bearer <token>"` 桥一层 |
 ## 0.4.5
 
 ### 新增：用系统 SSH agent 认证（1Password / OpenSSH / Pageant）
