@@ -2,7 +2,7 @@
   "name": "bastion-vscode",
   "displayName": "BastionShell SSH",
   "description": "SSH 堡垒机终端：一次 MFA + 连接复用，多开会话 / 批量部署 / rz-sz 传输 / 端口转发 / 快捷命令；内置凭据管理（查看密码前须通过 Windows Hello、系统密码或本地 PIN）；13 个 MCP 工具让 Copilot / Cursor / Claude Code 直接操作你已登录的会话",
-  "version": "0.4.10",
+  "version": "0.4.11",
   "publisher": "xingzitian",
   "author": "杏子甜",
   "license": "MIT",
@@ -350,7 +350,7 @@
         "bastion.mcpEnabled": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "把堡垒机会话通过 **MCP**（Model Context Protocol）暴露给 VS Code 里的 AI：装完扩展就自动注册好，Copilot（agent 模式）等支持 MCP 的助手可以直接列会话、连目标机、执行命令，**不用手写任何配置**。\n\n工具和「语言模型工具」是同一批（`bastion_listSessions` / `bastion_listProfiles` / `bastion_exec` / `bastion_connect` / `bastion_habits`），也共用同一套安全策略：命中高危规则的命令**一律拒绝**，只读工具不弹确认、其它工具由 VS Code 弹确认。\n\n端点只监听 `127.0.0.1`、需要 token（存在 `~/.bastionshell/mcp.json`）；关掉这个开关端点就不启动。想看端点地址、拿到给其它 AI 客户端（CodeBuddy / Trae / Cline 等）的配置片段，运行命令「BastionShell: 查看 MCP 端点」。"
+          "markdownDescription": "把会话通过 **MCP**（Model Context Protocol）暴露给 VS Code 里的 AI：装完扩展就自动注册好，Copilot（agent 模式）等支持 MCP 的助手可以直接列会话、连目标机、执行命令，**不用手写任何配置**。\n\n工具和「语言模型工具」是同一批（`bastion_listSessions` / `bastion_listProfiles` / `bastion_exec` / `bastion_connect` / `bastion_habits`），也共用同一套安全策略：命中高危规则的命令**一律拒绝**，只读工具不弹确认、其它工具由 VS Code 弹确认。\n\n端点只监听 `127.0.0.1`、需要 token（存在 `~/.bastionshell/mcp.json`）；关掉这个开关端点就不启动。想看端点地址、拿到给其它 AI 客户端（CodeBuddy / Trae / Cline 等）的配置片段，运行命令「BastionShell: 查看 MCP 端点」。"
         },
         "bastion.mcpPort": {
           "type": "number",
@@ -365,7 +365,7 @@
         "bastion.rsyncPath": {
           "type": "string",
           "default": "",
-          "markdownDescription": "本机 `rsync` 可执行文件的路径（留空＝自动找）。\n\nWindows 上默认找 `%LOCALAPPDATA%\\rsync\\rsync.exe`，类 Unix 上找 `/usr/bin/rsync`、`/usr/local/bin/rsync`，再退回 PATH。\n\n> 「用 rsync 增量同步」走的是**当前堡垒机会话的 shell 通道**（所以穿得过堡垒机）：本机跑 rsync 客户端，远端在会话里注入 `rsync --server`。目标机需要装了 rsync。"
+          "markdownDescription": "本机 `rsync` 可执行文件的路径（留空＝自动找）。\n\nWindows 上默认找 `%LOCALAPPDATA%\\rsync\\rsync.exe`，类 Unix 上找 `/usr/bin/rsync`、`/usr/local/bin/rsync`，再退回 PATH。\n\n> 「用 rsync 增量同步」走的是**当前会话的 shell 通道**（所以穿得过堡垒机）：本机跑 rsync 客户端，远端在会话里注入 `rsync --server`。目标机需要装了 rsync。"
         },
         "bastion.broadcastMode": {
           "type": "string",
@@ -520,7 +520,7 @@
     "mcpServerDefinitionProviders": [
       {
         "id": "bastion",
-        "label": "BastionShell（堡垒机会话）"
+        "label": "BastionShell（会话）"
       }
     ],
     "commands": [

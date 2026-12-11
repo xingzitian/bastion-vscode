@@ -289,7 +289,7 @@ test('updateStatusBar 会顺带刷新广播格子（不用等下一次事件）'
 
 test('没有会话时给出明确说明，不弹一个空列表', async () => {
   await toggleBroadcast()
-  assert.match(infoMessages.join('\n'), /还没有堡垒机会话/)
+  assert.match(infoMessages.join('\n'), /还没有会话/)
   assert.equal(quickPickCalls.length, 0, '没会话就不该弹列表')
 })
 

@@ -33,7 +33,7 @@ export async function retryTransfer(item?: TransferItem): Promise<void> {
   }
   const s = activeSession()
   if (!s) {
-    vscode.window.showWarningMessage('没有活动的堡垒机会话：请先连上目标机再重试')
+    vscode.window.showWarningMessage('没有活动的会话：请先连上目标机再重试')
     return
   }
   s.vt.show()

@@ -34,7 +34,7 @@ export async function sendQuickCommand(item?: QuickCommandItem): Promise<void> {
   const vt = vscode.window.activeTerminal
   const term = vt ? terminals.get(vt) : undefined
   if (!term) {
-    vscode.window.showWarningMessage('当前激活的终端不是堡垒机会话')
+    vscode.window.showWarningMessage('当前激活的终端不是 BastionShell 终端')
     return
   }
   let text: string

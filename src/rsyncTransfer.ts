@@ -512,7 +512,7 @@ export async function rsyncSyncToSession(uri?: vscode.Uri, uris?: vscode.Uri[]):
   }
   const session = activeSession()
   if (!session) {
-    void vscode.window.showWarningMessage('还没有堡垒机会话 —— 先连一个，再同步')
+    void vscode.window.showWarningMessage('还没有会话 —— 先连一个，再同步')
     return
   }
   const rsyncBin = findRsync()

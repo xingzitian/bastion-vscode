@@ -1072,10 +1072,10 @@ export function listSessions(clientId?: string): string {
   const ep = getMcpEndpointInfo()
   const endpointNote = ep ? `\n（本次调用来自 MCP 端点 http://127.0.0.1:${ep.port}/mcp${ep.portFallback ? '（注意：默认端口被占用，已退到随机端口）' : ''}）` : ''
   if (rows.length === 0) {
-    return '没有活动堡垒机会话' + endpointNote
+    return '没有活动会话' + endpointNote
   }
   return (
-    `当前堡垒机会话（${rows.length} 个）：\n` +
+    `当前会话（${rows.length} 个）：\n` +
     rows.join('\n') +
     '\n\n' + describeBindings(bindings, client) +
     '\n提示：这些会话都是**人和 AI 共用**的 —— 需要人工操作（MFA、选资产、输密码、过菜单）时，' +

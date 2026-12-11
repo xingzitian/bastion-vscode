@@ -174,7 +174,7 @@ export interface McpSessionApi {
 }
 
 const SESSIONS_DESC =
-  '列出当前所有 BastionShell 堡垒机会话（每条带**不可变会话 id** `s-xxxx`、完整终端名、状态（✅ 在 shell 里 / ⚠️ 还停在堡垒机菜单上），' +
+  '列出当前所有 BastionShell 会话（每条带**不可变会话 id** `s-xxxx`、完整终端名、状态（✅ 在 shell 里 / ⚠️ 还停在堡垒机菜单上），' +
   '以及它被哪些 AI 客户端绑定）并返回**你自己**的绑定。' +
   '操作前先看一眼：执行命令时要传 session（id 或别名 A/B），或者先 bastion_use 绑定 —— ' +
   '没绑定时写入类工具会被拒绝（不会用"当前活动窗口"兜底，那可能是别的 AI 的会话）。'
@@ -296,7 +296,7 @@ const PULL_DESC =
 export const MCP_TOOL_DEFS: McpToolDef[] = [
   {
     name: 'bastion_listSessions',
-    title: '列出堡垒机会话',
+    title: '列出会话',
     description: SESSIONS_DESC,
     readOnly: true,
     inputSchema: { type: 'object', properties: {}, additionalProperties: false }
@@ -772,7 +772,7 @@ export function createToolDispatch(
  * 所以把最容易出错的三件事写在这里：先看会话、MFA 是人的事、高危命令会被拒。
  */
 export const MCP_INSTRUCTIONS =
-  'BastionShell 提供的是**用户已经手动认证过**的堡垒机会话（密码 + MFA + 选目标机都由人完成）。\n' +
+  'BastionShell 提供的是**用户已经手动认证过**的会话（密码 + MFA + 选目标机都由人完成）。\n' +
   '典型流程：bastion_listSessions 看有哪些会话 → bastion_connect 连一台新目标机 → bastion_exec 执行命令。\n' +
   '不要尝试输入密码、动态码，也不要试图重新登录：MFA 只能由用户在终端里手动完成，需要时请让用户操作。\n' +
   '**「个人习惯」什么时候写**：用户明确说了做法 → 立刻记；只是你第一次观察到 → 先别写，等同一做法再遇到一次（累计 2~3 次）再记；记录与实际不符 → 立刻更正。错误记忆比没有记忆更糟。\n' +

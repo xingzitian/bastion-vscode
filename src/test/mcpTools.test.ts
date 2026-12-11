@@ -15,7 +15,7 @@ const pkg = require('../../package.json') as {
 
 function fakeApi(over: Partial<McpSessionApi> = {}): McpSessionApi {
   return {
-    listSessions: async () => '当前堡垒机会话（2 个）：\n- deploy@10.0.0.1\n- deploy@10.0.0.2',
+    listSessions: async () => '当前会话（2 个）：\n- deploy@10.0.0.1\n- deploy@10.0.0.2',
     listProfiles: async () => '可用的连接档案（1 个）：\n- 生产（deploy@10.0.0.10:22，堡垒机，提权习惯=sudo）',
     use: async (i) => `已绑定 `,
     exec: async () => ({ text: 'hello from remote', structured: { status: 'completed', exitCode: 0 } }),

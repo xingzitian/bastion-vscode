@@ -584,7 +584,7 @@ export async function pickSession(): Promise<void> {
       vt
     })
   )
-  items.push({ label: '$(add) 新建连接…', description: '再开一个堡垒机会话', action: 'new' })
+  items.push({ label: '$(add) 新建连接…', description: '再开一个会话', action: 'new' })
 
   const pick = await vscode.window.showQuickPick(items, { placeHolder: '切换到会话' })
   if (!pick) return
@@ -603,7 +603,7 @@ export function toggleReadOnly(): void {
   const s = activeSession()
   log(`状态栏/命令面板：切换只读模式（活动会话 ${s ? s.vt.name : '无'}）`)
   if (!s) {
-    vscode.window.showWarningMessage('没有活动的堡垒机会话')
+    vscode.window.showWarningMessage('没有活动的会话')
     return
   }
   const on = s.term.setReadOnly(!s.term.isReadOnly)

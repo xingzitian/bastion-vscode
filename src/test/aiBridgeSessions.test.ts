@@ -35,7 +35,7 @@ function putSession(name: string, tail: string): vscode.Terminal {
 test('没有会话时也要说明本次调用来自哪个端点（区分「没连上」和「连上了但没会话」）', () => {
   setMcpEndpointInfo({ url: 'http://127.0.0.1:39311/mcp', port: 39311, portFallback: false })
   const text = listSessions()
-  assert.match(text, /没有活动堡垒机会话/)
+  assert.match(text, /没有活动会话/)
   assert.match(text, /本次调用来自 MCP 端点 http:\/\/127\.0\.0\.1:39311\/mcp/)
   setMcpEndpointInfo(undefined)
 })

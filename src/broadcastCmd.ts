@@ -95,7 +95,7 @@ export async function toggleBroadcastMode(): Promise<void> {
 export async function toggleBroadcast(): Promise<void> {
   const all = [...terminals.entries()]
   if (all.length === 0) {
-    void vscode.window.showInformationMessage('还没有堡垒机会话，先连接一个再开广播输入。')
+    void vscode.window.showInformationMessage('还没有会话，先连接一个再开广播输入。')
     return
   }
   const rows: BroadcastRow[] = all.map(([vt, term]) => ({

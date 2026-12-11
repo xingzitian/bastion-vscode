@@ -56,7 +56,7 @@ export async function sendTextToAIChat(text: string, title: string): Promise<voi
 export async function sendSelectionToAI(): Promise<void> {
   const sel = await readTerminalSelection()
   if (!sel.trim()) {
-    vscode.window.showWarningMessage('终端里没有选中文字：先在堡垒机终端里选中要发的内容，再按快捷键')
+    vscode.window.showWarningMessage('终端里没有选中文字：先在终端里选中要发的内容，再按快捷键')
     return
   }
   const name = vscode.window.activeTerminal?.name ?? '终端'
@@ -67,7 +67,7 @@ export async function sendSelectionToAI(): Promise<void> {
 export async function sendTailToAI(): Promise<void> {
   const s = activeSession()
   if (!s) {
-    vscode.window.showWarningMessage('没有活动的堡垒机会话')
+    vscode.window.showWarningMessage('没有活动的会话')
     return
   }
   const raw = vscode.workspace.getConfiguration('bastion').get<number>('tailLines', 80)

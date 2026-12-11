@@ -17,7 +17,7 @@ const TOKEN = newMcpToken()
 
 function api(over: Partial<McpSessionApi> = {}): McpSessionApi {
   return {
-    listSessions: async () => '当前堡垒机会话（1 个）：\n- deploy@10.0.0.1',
+    listSessions: async () => '当前会话（1 个）：\n- deploy@10.0.0.1',
     listProfiles: async () => '可用的连接档案（1 个）',
     use: async (i) => `已绑定 `,
     exec: async (i) => ({ text: `输出：${i.command}`, structured: { status: 'completed', exitCode: 0 } }),
