@@ -1,3 +1,12 @@
+## 0.4.9
+
+### 修：点「Bastion 未连接」打开的是**左侧**容器，应该是**右侧**「总览与进度」
+
+0.4.8 里我把它指到 `workbench.view.extension.bastion`（左侧活动栏容器）—— 错。
+总览视图在 **secondarySidebar**（右侧面板）里，正确入口是 `bastion.showOverview`
+（它执行 `bastion.overview.focus`，和已连接时点会话格走的是同一条）。
+
+顺手把 0.4.8 加的 `bastion.revealSidebar` 命令**删掉** —— 留着一个"打开左边侧边栏"的入口只会误导。
 ## 0.4.8
 
 ### 改：点「Bastion 未连接」不再发起连接，改为**打开侧边栏**

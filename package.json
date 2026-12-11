@@ -2,7 +2,7 @@
   "name": "bastion-vscode",
   "displayName": "BastionShell SSH",
   "description": "SSH 堡垒机终端：一次 MFA + 连接复用，多开会话 / 批量部署 / rz-sz 传输 / 端口转发 / 快捷命令；内置凭据管理（查看密码前须通过 Windows Hello、系统密码或本地 PIN）；13 个 MCP 工具让 Copilot / Cursor / Claude Code 直接操作你已登录的会话",
-  "version": "0.4.8",
+  "version": "0.4.9",
   "publisher": "xingzitian",
   "author": "杏子甜",
   "license": "MIT",
@@ -131,8 +131,7 @@
     "onView:bastion.forwards",
     "onCommand:bastion.selfTest",
     "onCommand:bastion.showActions",
-    "onCommand:bastion.openWebPanel",
-    "onCommand:bastion.revealSidebar"
+    "onCommand:bastion.openWebPanel"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -850,11 +849,6 @@
       {
         "command": "bastion.openWebPanel",
         "title": "在浏览器打开行动面板（给 DSH/外部预览）",
-        "category": "BastionShell"
-      },
-      {
-        "command": "bastion.revealSidebar",
-        "title": "打开侧边栏",
         "category": "BastionShell"
       }
     ],

@@ -201,10 +201,6 @@ export function activate(context: vscode.ExtensionContext): void {
       webviewOptions: { retainContextWhenHidden: true }
     }),
     vscode.commands.registerCommand('bastion.showOverview', () => void revealOverview()),
-    // 只展开左侧侧边栏：不连接、不弹选择框。状态栏「未连接」点它走到这里。
-    vscode.commands.registerCommand('bastion.revealSidebar', () =>
-      vscode.commands.executeCommand('workbench.view.extension.bastion')
-    ),
     vscode.commands.registerCommand('bastion.connect', connect),
     vscode.commands.registerCommand('bastion.addProfile', addProfile),
     vscode.commands.registerCommand('bastion.connectProfile', connectProfile),
