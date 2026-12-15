@@ -6,6 +6,7 @@
  */
 
 import * as vscode from 'vscode'
+import { parseProxyUrl } from './core/proxyTunnel'
 import { isPublicKeyPath } from './core/sshKeyPath'
 import { BastionTerminal, stripAnsi, shQuote, type ScreenMark } from './terminal'
 import { ConnectionManager, SharedConnection } from './connection'
@@ -703,6 +704,22 @@ export async function createProfile(): Promise<ConnectionProfile | undefined> {
         profile.privateKeyPath = picked
       }
     }
+  }
+
+  const proxyDefault = vscode.workspace.getConfiguration('bastion').get<string>('proxy', '') ?? ''
+  const proxy = await vscode.window.showInputBox({
+    prompt: '本地代理（可选；留空 = 直连。例：socks5://127.0.0.1:7890 或 http://127.0.0.1:7891）',
+    value: proxyDefault,
+    ignoreFocusOut: true,
+    validateInput: (v) => {
+      const x = v.trim()
+      if (!x) return undefined
+      return parseProxyUrl(x) ? undefined : '格式不对：要 socks5://主机:端口 或 http://主机:端口'
+    }
+  })
+  if (proxy && proxy.trim()) {
+    const parsed = parseProxyUrl(proxy.trim())
+    if (parsed) profile.proxy = parsed.display
   }
 
   const profiles = getProfiles(ctx)

@@ -49,6 +49,8 @@ export interface UiServerOptions {
   /** 指纹策略 */
   hostKey?: 'known_hosts' | 'strict' | 'off'
   knownHostsFile?: string
+  /** 本地代理（socks5:// / http://）：/ui 网页终端开出来的会话也走它 */
+  proxy?: string
   /** 当前会话表（/api/ai-access 的会话行；界面开的会话也在里面） */
   hostSessions?: () => { id: string; name: string }[]
 }
@@ -343,7 +345,8 @@ export async function startUiServer(opts: UiServerOptions = {}): Promise<UiServe
           password: str('password') || undefined,
           log,
           hostKey: opts.hostKey ?? 'known_hosts',
-          knownHostsFile: opts.knownHostsFile
+          knownHostsFile: opts.knownHostsFile,
+          proxy: opts.proxy
         })
           .then((c) => {
             if (closed) {

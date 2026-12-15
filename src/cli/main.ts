@@ -24,7 +24,7 @@ import { startTermServer } from './termServer'
 import { startUiServer } from './uiServer'
 
 /** CLI 版本：跟扩展同号（同一份 core），先硬编码，发版时一起改 */
-const VERSION = '0.4.12-cli'
+const VERSION = '0.4.13-cli'
 
 /** 父进程还活着吗（Windows 上 signal 0 也能用） */
 export function isAlive(pid: number): boolean {
@@ -60,6 +60,12 @@ export function parseHostKeyPolicy(argv: string[]): 'off' | 'known_hosts' | 'str
   const i = argv.indexOf('--host-key')
   const v = i >= 0 ? (argv[i + 1] ?? '').toLowerCase() : ''
   return v === 'off' || v === 'strict' ? v : 'known_hosts'
+}
+
+function parseProxyArg(argv: string[]): string | undefined {
+  const i = argv.indexOf('--proxy')
+  const v = i >= 0 ? (argv[i + 1] ?? '').trim() : ''
+  return v || undefined
 }
 
 /** 取 --known-hosts 路径 */
@@ -201,6 +207,7 @@ async function cmdRun(name: string, command: string): Promise<number> {
     const conn = await connectProfile(profile, {
       password,
       log,
+      proxy: parseProxyArg(process.argv),
       hostKey: parseHostKeyPolicy(process.argv),
       knownHostsFile: parseKnownHostsFile(process.argv)
     })
@@ -239,6 +246,7 @@ async function cmdConnect(name: string): Promise<number> {
       log,
       cols,
       rows,
+      proxy: parseProxyArg(process.argv),
       hostKey: parseHostKeyPolicy(process.argv),
       knownHostsFile: parseKnownHostsFile(process.argv)
     })
@@ -336,6 +344,7 @@ async function cmdServe(names: string[], mcpFile?: string, mcpPort?: number): Pr
     const conn = await connectProfile(profile, {
       password,
       log,
+      proxy: parseProxyArg(process.argv),
       hostKey: parseHostKeyPolicy(process.argv),
       knownHostsFile: parseKnownHostsFile(process.argv)
     })
@@ -362,6 +371,7 @@ async function cmdServe(names: string[], mcpFile?: string, mcpPort?: number): Pr
     const conn = await connectProfile(p2, {
       password: pw,
       log,
+      proxy: parseProxyArg(process.argv),
       hostKey: parseHostKeyPolicy(process.argv),
       knownHostsFile: parseKnownHostsFile(process.argv)
     })
@@ -481,6 +491,7 @@ async function cmdUi(port: number | undefined, proxyBase?: string, mcpPort?: num
     const conn = await connectProfile(p, {
       password: pw,
       log,
+      proxy: parseProxyArg(process.argv),
       hostKey: parseHostKeyPolicy(process.argv),
       knownHostsFile: parseKnownHostsFile(process.argv)
     })
@@ -527,7 +538,8 @@ async function cmdUi(port: number | undefined, proxyBase?: string, mcpPort?: num
   const srv = await startUiServer({
     port,
     proxyBase,
-    hostKey: parseHostKeyPolicy(process.argv),
+    proxy: parseProxyArg(process.argv),
+      hostKey: parseHostKeyPolicy(process.argv),
     knownHostsFile: parseKnownHostsFile(process.argv),
     log,
     mcp: mcp ? { url: mcp.url, token: mcp.token, port: mcp.port, portFallback: mcp.portFallback, file: mcp.file } : undefined,

@@ -12,6 +12,7 @@ import * as crypto from 'node:crypto'
 import * as fs from 'node:fs'
 import { Client, type ClientChannel, type ConnectConfig } from 'ssh2'
 import { pickAgent } from '../core/sshAgent'
+import { openProxyTunnel, parseProxyUrl, redactProxyUrl } from '../core/proxyTunnel'
 import { classifyKeyPath } from '../core/sshKeyPath'
 import { describeDisconnect } from '../core/disconnect'
 import {
@@ -29,6 +30,8 @@ export interface ConnectOptions {
   password?: string
   /** 系统 SSH agent 路径（默认自动探测；传空串 = 不要用 agent） */
   agent?: string
+  /** 本地代理 URL（socks5://… / http://…）；不填用档案里的 proxy */
+  proxy?: string
   /** 主机指纹策略（默认 known_hosts：首次记录，之后必须一致） */
   hostKey?: HostKeyPolicy
   /** known_hosts 文件路径（默认 ~/.ssh/known_hosts） */
@@ -135,6 +138,14 @@ export function connectProfile(profile: EngineProfile, opts: ConnectOptions = {}
     cfg.password = opts.password
   }
 
+  // 代理：显式选项优先，其次档案里的 proxy
+  const proxyRaw = (opts.proxy ?? profile.proxy ?? '').trim()
+  const proxyCfg = proxyRaw ? parseProxyUrl(proxyRaw) : null
+  if (proxyRaw && !proxyCfg) {
+    throw new Error(`代理地址不合法：${redactProxyUrl(proxyRaw)}（形如 socks5://127.0.0.1:7890 或 http://127.0.0.1:7891）`)
+  }
+  if (proxyCfg) log(`经代理 ${proxyCfg.display} 连接 ${profile.host}:${profile.port}`)
+
   return new Promise<ConnectedSession>((resolve, reject) => {
     const t0 = Date.now()
     const client = new Client()
@@ -164,7 +175,21 @@ export function connectProfile(profile: EngineProfile, opts: ConnectOptions = {}
         resolve({ client, channel: wrapChannel(chan), readyMs: Date.now() - t0 })
       })
     })
-    client.connect(cfg)
+    if (proxyCfg) {
+      void openProxyTunnel(proxyCfg, profile.host, profile.port).then(
+        (sock) => {
+          if (settled) {
+            sock.destroy()
+            return
+          }
+          cfg.sock = sock
+          client.connect(cfg)
+        },
+        (e) => fail(e as Error)
+      )
+    } else {
+      client.connect(cfg)
+    }
   })
 }
 

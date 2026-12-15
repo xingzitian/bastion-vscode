@@ -23,6 +23,8 @@ export interface EngineProfile {
   authMethod: 'password' | 'key'
   privateKeyPath?: string
   mode: 'direct' | 'bastion'
+  /** 这个档案走的本地代理（socks5:// / http://）；空 = 直连 */
+  proxy?: string
   userChoice?: string
   assetPolicy?: string
 }
@@ -64,7 +66,8 @@ export function loadProfiles(file = profilesFilePath()): EngineProfile[] {
       privateKeyPath: str(o.privateKeyPath) || undefined,
       mode: o.mode === 'direct' ? 'direct' : 'bastion',
       userChoice: str(o.userChoice) || undefined,
-      assetPolicy: str(o.assetPolicy) || undefined
+      assetPolicy: str(o.assetPolicy) || undefined,
+      proxy: str(o.proxy) || undefined
     })
   }
   return out

@@ -12,7 +12,9 @@ export interface ConnectionProfile {
   /** 认证方式：password / key */
   authMethod: 'password' | 'key';
   /** 私钥文件路径（authMethod='key'） */
-  privateKeyPath?: string;
+  privateKeyPath?: string
+  /** 这个档案走的本地代理（socks5://127.0.0.1:7890 / http://...）；空 = 用全局 bastion.proxy 或直连 */
+  proxy?: string;
 
   /**
    * 别名：这台机器在别处的叫法。
@@ -47,6 +49,7 @@ export const PROFILES_HEADER = [
   '//   username       登录用户名',
   '//   authMethod     认证方式：password=密码 / key=私钥',
   '//   privateKeyPath 私钥文件路径（仅 authMethod=key 时需要，可省略）',
+    '//   proxy         本档案走的本地代理（socks5://127.0.0.1:7890 / http://...）；不写就用全局设置或直连',
   '//   aliases        别名数组（可选）：这台机器的其它叫法，部署任务/AI 里写哪个都认得',
   '//   mode           连接模式：direct=直接 SSH（普通服务器，直接进 shell）；bastion=堡垒机（登录后过菜单选机）',
   '// ------------------------------------------------------------',
