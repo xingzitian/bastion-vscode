@@ -12,7 +12,7 @@ import * as crypto from 'node:crypto'
 import * as fs from 'node:fs'
 import { Client, type ClientChannel, type ConnectConfig } from 'ssh2'
 import { pickAgent } from '../core/sshAgent'
-import { openProxyTunnel, parseProxyUrl, redactProxyUrl } from '../core/proxyTunnel'
+import { openProxyTunnel, resolveEffectiveProxy, redactProxyUrl } from '../core/proxyTunnel'
 import { classifyKeyPath } from '../core/sshKeyPath'
 import { describeDisconnect } from '../core/disconnect'
 import {
@@ -138,12 +138,14 @@ export function connectProfile(profile: EngineProfile, opts: ConnectOptions = {}
     cfg.password = opts.password
   }
 
-  // 代理：显式选项优先，其次档案里的 proxy
-  const proxyRaw = (opts.proxy ?? profile.proxy ?? '').trim()
-  const proxyCfg = proxyRaw ? parseProxyUrl(proxyRaw) : null
-  if (proxyRaw && !proxyCfg) {
-    throw new Error(`代理地址不合法：${redactProxyUrl(proxyRaw)}（形如 socks5://127.0.0.1:7890 或 http://127.0.0.1:7891）`)
+  // 代理：CLI --proxy 优先，其次档案 proxy（写 direct = 强制直连）
+  const resolved = resolveEffectiveProxy({ cliProxy: opts.proxy, profileProxy: profile.proxy })
+  if (resolved.mode === 'invalid') {
+    throw new Error(
+      `代理地址不合法：${redactProxyUrl(resolved.raw)}（形如 socks5://127.0.0.1:7890 或 http://127.0.0.1:7891；写 direct 表示强制直连）`
+    )
   }
+  const proxyCfg = resolved.mode === 'proxy' ? resolved.config : null
   if (proxyCfg) log(`经代理 ${proxyCfg.display} 连接 ${profile.host}:${profile.port}`)
 
   return new Promise<ConnectedSession>((resolve, reject) => {

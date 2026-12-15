@@ -2,7 +2,7 @@
   "name": "bastion-vscode",
   "displayName": "BastionShell SSH",
   "description": "SSH 堡垒机终端：一次 MFA + 连接复用，多开会话 / 批量部署 / rz-sz 传输 / 端口转发 / 快捷命令；内置凭据管理（查看密码前须通过 Windows Hello、系统密码或本地 PIN）；13 个 MCP 工具让 Copilot / Cursor / Claude Code 直接操作你已登录的会话",
-  "version": "0.4.13",
+  "version": "0.4.14",
   "publisher": "xingzitian",
   "author": "杏子甜",
   "license": "MIT",
@@ -131,7 +131,8 @@
     "onView:bastion.forwards",
     "onCommand:bastion.selfTest",
     "onCommand:bastion.showActions",
-    "onCommand:bastion.openWebPanel"
+    "onCommand:bastion.openWebPanel",
+    "onCommand:bastion.setProfileProxy"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -441,7 +442,7 @@
         "bastion.proxy": {
           "type": "string",
           "default": "",
-          "description": "本地代理（可选）：让 SSH 的 TCP 连接先走代理再出去，适用于直连国外机器慢的情况。形如 socks5://127.0.0.1:7890 或 http://127.0.0.1:7891。档案里单独写了 proxy 的以档案为准；留空 = 直连。Clash 的 TUN 模式不需要在这里配。"
+          "description": "全局默认的本地代理（可选）：让 SSH 的 TCP 连接先走代理再出去。形如 socks5://127.0.0.1:7890 或 http://127.0.0.1:7891。单个档案里写了 proxy 的以档案为准；档案里写 \"direct\" 表示这个档案强制直连（无视这里的全局设置）；留空 = 直连。Clash 的 TUN 模式不用配。"
         }
       }
     },
@@ -855,6 +856,11 @@
         "command": "bastion.openWebPanel",
         "title": "在浏览器打开行动面板（给 DSH/外部预览）",
         "category": "BastionShell"
+      },
+      {
+        "command": "bastion.setProfileProxy",
+        "title": "设置这个档案的代理",
+        "category": "BastionShell"
       }
     ],
     "keybindings": [
@@ -1136,6 +1142,11 @@
           "command": "bastion.copyTransferPath",
           "when": "view == bastion.transfers && viewItem =~ /transfer/",
           "group": "2_操作@2"
+        },
+        {
+          "command": "bastion.setProfileProxy",
+          "when": "view == bastion.profiles && viewItem == profile",
+          "group": "2_编辑"
         }
       ],
       "explorer/context": [

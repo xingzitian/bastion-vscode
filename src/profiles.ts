@@ -13,7 +13,7 @@ export interface ConnectionProfile {
   authMethod: 'password' | 'key';
   /** 私钥文件路径（authMethod='key'） */
   privateKeyPath?: string
-  /** 这个档案走的本地代理（socks5://127.0.0.1:7890 / http://...）；空 = 用全局 bastion.proxy 或直连 */
+  /** 这个档案走的本地代理（socks5://127.0.0.1:7890 / http://...）；空 = 跟随全局 bastion.proxy（没设全局就直连）；写 "direct" = 强制直连、无视全局 */
   proxy?: string;
 
   /**

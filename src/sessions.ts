@@ -6,7 +6,7 @@
  */
 
 import * as vscode from 'vscode'
-import { parseProxyUrl } from './core/proxyTunnel'
+import { isDirectProxy, parseProxyUrl, redactProxyUrl } from './core/proxyTunnel'
 import { isPublicKeyPath } from './core/sshKeyPath'
 import { BastionTerminal, stripAnsi, shQuote, type ScreenMark } from './terminal'
 import { ConnectionManager, SharedConnection } from './connection'
@@ -621,6 +621,75 @@ export async function addProfile(): Promise<void> {
   if (p) profilesProvider.refresh()
 }
 
+/**
+ * 右键某个档案 →「设置这个档案的代理」。
+ *
+ * 语义：
+ *   - 留空        → 跟随全局 bastion.proxy
+ *   - direct      → 强制直连（无视全局）
+ *   - socks5://… / http://… → 这个档案单独走这个代理
+ */
+export async function setProfileProxy(item?: BastionTreeItem): Promise<void> {
+  let target: ConnectionProfile | undefined = item?.profile
+  if (!target) {
+    const list = getProfiles(ctx)
+    if (list.length === 0) {
+      void vscode.window.showInformationMessage('还没有连接档案')
+      return
+    }
+    const picked = await vscode.window.showQuickPick(
+      list.map((p) => ({
+        label: p.name,
+        description: `${p.username}@${p.host}`,
+        detail: p.proxy ? `代理：${redactProxyUrl(p.proxy)}` : '代理：跟随全局设置',
+        profile: p
+      })),
+      { placeHolder: '选择要设置代理的档案' }
+    )
+    if (!picked) return
+    target = picked.profile as ConnectionProfile
+  }
+  const cur = (target.proxy ?? '').trim()
+  const globalProxy = (vscode.workspace.getConfiguration('bastion').get<string>('proxy', '') ?? '').trim()
+  const res = await vscode.window.showInputBox({
+    prompt:
+      `档案「${target.name}」的本地代理：留空 = 跟随全局` +
+      (globalProxy ? `（当前全局：${redactProxyUrl(globalProxy)}）` : '（当前没设全局）') +
+      '；direct = 强制直连；或填 socks5://127.0.0.1:7890 / http://127.0.0.1:7891',
+    value: cur,
+    ignoreFocusOut: true,
+    validateInput: (v) => {
+      const x = v.trim()
+      if (!x || isDirectProxy(x)) return undefined
+      return parseProxyUrl(x) ? undefined : '格式不对：socks5://主机:端口 或 http://主机:端口；强制直连写 direct'
+    }
+  })
+  if (res === undefined) return
+  const next = res.trim()
+  const profiles = getProfiles(ctx)
+  const idx = profiles.findIndex(
+    (p) => p.name === target!.name && p.host === target!.host && p.username === target!.username
+  )
+  if (idx < 0) {
+    void vscode.window.showWarningMessage(`找不到档案「${target.name}」（可能刚被删了）`)
+    return
+  }
+  if (!next) {
+    delete profiles[idx].proxy
+  } else if (isDirectProxy(next)) {
+    profiles[idx].proxy = 'direct'
+  } else {
+    const parsed = parseProxyUrl(next)
+    if (!parsed) return
+    profiles[idx].proxy = parsed.display
+  }
+  saveProfiles(ctx, profiles)
+  profilesProvider.refresh()
+  void vscode.window.showInformationMessage(
+    `已更新档案「${target.name}」的代理：${next ? (isDirectProxy(next) ? '强制直连' : redactProxyUrl(next)) : '跟随全局'}`
+  )
+}
+
 export async function deleteProfile(item: BastionTreeItem): Promise<void> {
   if (!item || !item.profile) return
   const confirm = await vscode.window.showWarningMessage(
@@ -706,20 +775,25 @@ export async function createProfile(): Promise<ConnectionProfile | undefined> {
     }
   }
 
-  const proxyDefault = vscode.workspace.getConfiguration('bastion').get<string>('proxy', '') ?? ''
+  const globalProxy = (vscode.workspace.getConfiguration('bastion').get<string>('proxy', '') ?? '').trim()
   const proxy = await vscode.window.showInputBox({
-    prompt: '本地代理（可选；留空 = 直连。例：socks5://127.0.0.1:7890 或 http://127.0.0.1:7891）',
-    value: proxyDefault,
+    prompt: globalProxy
+      ? `本地代理（留空 = 跟随全局设置 ${redactProxyUrl(globalProxy)}；填 direct = 强制直连；或填 socks5://127.0.0.1:7890）`
+      : '本地代理（可选；留空 = 直连。例：socks5://127.0.0.1:7890 或 http://127.0.0.1:7891；要强制直连可写 direct）',
     ignoreFocusOut: true,
     validateInput: (v) => {
       const x = v.trim()
-      if (!x) return undefined
-      return parseProxyUrl(x) ? undefined : '格式不对：要 socks5://主机:端口 或 http://主机:端口'
+      if (!x || isDirectProxy(x)) return undefined
+      return parseProxyUrl(x) ? undefined : '格式不对：socks5://主机:端口 或 http://主机:端口；强制直连写 direct'
     }
   })
   if (proxy && proxy.trim()) {
-    const parsed = parseProxyUrl(proxy.trim())
-    if (parsed) profile.proxy = parsed.display
+    const trimmed = proxy.trim()
+    if (isDirectProxy(trimmed)) profile.proxy = 'direct'
+    else {
+      const parsed = parseProxyUrl(trimmed)
+      if (parsed) profile.proxy = parsed.display
+    }
   }
 
   const profiles = getProfiles(ctx)

@@ -11,7 +11,7 @@ import { isAuthFailure } from './core/authError';
 import { forgetConnection } from './core/connectionPool';
 import { pickAgent, shouldTryAgent } from './core/sshAgent';
 import { classifyKeyPath } from './core/sshKeyPath';
-import { openProxyTunnel, parseProxyUrl, redactProxyUrl } from './core/proxyTunnel';
+import { openProxyTunnel, resolveEffectiveProxy, redactProxyUrl } from './core/proxyTunnel';
 import { MfaWaitCounter } from './core/mfaWait';
 
 /** MFA 倒计时：显示在状态栏 mfa 槽位（右下角），提示 TOTP 动态码剩余有效期 */
@@ -283,19 +283,22 @@ export class SharedConnection {
       }
     }
 
-    // 代理：档案里的 proxy 优先，其次全局设置 bastion.proxy；都没有 = 直连
-    const proxyRaw = (
-      profile.proxy ??
-      vscode.workspace.getConfiguration('bastion').get<string>('proxy', '') ??
-      ''
-    ).trim();
-    if (proxyRaw) {
-      const proxyCfg = parseProxyUrl(proxyRaw);
-      if (!proxyCfg) {
-        this.readyReject?.(new Error(`代理地址不合法：${redactProxyUrl(proxyRaw)}（形如 socks5://127.0.0.1:7890）`));
-        return;
-      }
-      log(`经代理 ${proxyCfg.display} 连接 ${profile.host}:${profile.port}`);
+    // 代理：档案 proxy 优先（写 direct = 强制直连），其次全局 bastion.proxy；都没有 = 直连
+    const resolved = resolveEffectiveProxy({
+      profileProxy: profile.proxy,
+      globalProxy: vscode.workspace.getConfiguration('bastion').get<string>('proxy', '') ?? ''
+    });
+    if (resolved.mode === 'invalid') {
+      this.readyReject?.(
+        new Error(
+          `代理地址不合法：${redactProxyUrl(resolved.raw)}（形如 socks5://127.0.0.1:7890 或 http://127.0.0.1:7891；写 direct 表示强制直连）`
+        )
+      );
+      return;
+    }
+    if (resolved.mode === 'proxy') {
+      const proxyCfg = resolved.config;
+      log(`经代理 ${proxyCfg.display} 连接 ${profile.host}:${profile.port}（来源：${resolved.source}）`);
       void openProxyTunnel(proxyCfg, profile.host, profile.port).then(
         (sock) => {
           if (this.dead) {

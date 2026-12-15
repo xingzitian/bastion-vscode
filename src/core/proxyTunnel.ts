@@ -51,6 +51,44 @@ export function parseProxyUrl(raw: string | undefined): ProxyConfig | null {
   return { type, host, port, username, password, display }
 }
 
+/** 直连哨兵：档案里写 `proxy: "direct"`（也认 none / off / 直连）= 这个档案强制直连，无视全局设置 */
+export function isDirectProxy(v: string | undefined): boolean {
+  const x = (v ?? '').trim().toLowerCase()
+  return x === 'direct' || x === 'none' || x === 'off' || x === '直连'
+}
+
+export type ProxyResolution =
+  | { mode: 'direct'; reason: 'none' | 'direct' }
+  | { mode: 'proxy'; config: ProxyConfig; source: 'cli' | 'profile' | 'global' }
+  | { mode: 'invalid'; raw: string; source: 'cli' | 'profile' | 'global' }
+
+/**
+ * 决定这次连接到底走不走代理。
+ *
+ * 优先级：**CLI --proxy > 档案 proxy > 全局 bastion.proxy > 直连**。
+ * 任意一层写 `direct` / `none` / `off` 就表示"强制直连"，**不再往下一层看**
+ * —— 这样全局开了代理时，个别档案能明确说"我直连"。
+ */
+export function resolveEffectiveProxy(opts: {
+  cliProxy?: string
+  profileProxy?: string
+  globalProxy?: string
+}): ProxyResolution {
+  const pick = (raw: string | undefined, source: 'cli' | 'profile' | 'global'): ProxyResolution | null => {
+    const v = (raw ?? '').trim()
+    if (!v) return null
+    if (isDirectProxy(v)) return { mode: 'direct', reason: 'direct' }
+    const cfg = parseProxyUrl(v)
+    if (!cfg) return { mode: 'invalid', raw: v, source }
+    return { mode: 'proxy', config: cfg, source }
+  }
+  return (
+    pick(opts.cliProxy, 'cli') ??
+    pick(opts.profileProxy, 'profile') ??
+    pick(opts.globalProxy, 'global') ?? { mode: 'direct', reason: 'none' }
+  )
+}
+
 /** 错误里带上"是代理这一层出的问题"，方便和 SSH 认证失败区分 */
 export class ProxyError extends Error {
   constructor(message: string) {

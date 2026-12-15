@@ -23,7 +23,7 @@ export interface EngineProfile {
   authMethod: 'password' | 'key'
   privateKeyPath?: string
   mode: 'direct' | 'bastion'
-  /** 这个档案走的本地代理（socks5:// / http://）；空 = 直连 */
+  /** 这个档案走的本地代理（socks5:// / http://）；空 = 直连；写 direct = 强制直连 */
   proxy?: string
   userChoice?: string
   assetPolicy?: string
