@@ -358,8 +358,21 @@ export interface McpHttpOptions extends McpServerOptions {
   clients?: McpClientToken[]
   /** 监听端口，0 = 让系统随便给一个 */
   port?: number
+  /**
+   * 严格端口：请求的固定端口不可用（被占 / 绑定失败）时直接拒绝（抛 PortInUseError），
+   * **不**退到随机端口。多窗口交接 / 接管时用：抢不到固定端口就该失败，而不是悄悄换端口。
+   */
+  strictPort?: boolean
   host?: string
   log?: (msg: string) => void
+}
+
+/** 固定端口被别人占着（strictPort 时抛这个，调用方据此重试/报错） */
+export class PortInUseError extends Error {
+  constructor(readonly port: number) {
+    super(`端口 ${port} 已被占用`)
+    this.name = 'PortInUseError'
+  }
 }
 
 export interface McpHttpHandle {
@@ -389,7 +402,7 @@ function tokenEquals(given: string, expected: string): boolean {
  * VS Code 窗口」会悄悄和第一个共用端口，客户端连到哪个窗口是不确定的 —— 而
  * 「AI 操作的是哪个窗口的会话」必须确定。所以固定端口用之前先探一下。
  */
-function portInUse(host: string, port: number): Promise<boolean> {
+export function portInUse(host: string, port: number): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
     const s = net.connect({ host, port })
     const done = (v: boolean): void => {
@@ -746,6 +759,7 @@ export async function startMcpHttpServer(opts: McpHttpOptions): Promise<McpHttpH
 
   // 固定端口先探一下：被占了就退到随机端口（多窗口时端口是共享资源）
   if (wantPort !== 0 && (await portInUse(host, wantPort))) {
+    if (opts.strictPort) throw new PortInUseError(wantPort)
     log(`MCP 端口 ${wantPort} 已被占用，改用随机端口`)
     wantPort = 0
     portFallback = true
@@ -754,6 +768,11 @@ export async function startMcpHttpServer(opts: McpHttpOptions): Promise<McpHttpH
   return new Promise<McpHttpHandle>((resolve, reject) => {
     const onListenError = (e: NodeJS.ErrnoException): void => {
       if (e.code === 'EADDRINUSE' && wantPort !== 0) {
+        if (opts.strictPort) {
+          httpServer.removeListener('error', onListenError)
+          reject(new PortInUseError(wantPort))
+          return
+        }
         // 兜底：探测之后到绑定之间被抢（或探测超时判断错了）
         log(`MCP 端口 ${wantPort} 绑定失败（EADDRINUSE），改用随机端口`)
         wantPort = 0

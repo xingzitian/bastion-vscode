@@ -1125,6 +1125,22 @@ AI 遇到需要人来的地方           →  你直接在终端里操作  →  
 
 > 会话终端名默认是 `用户@主机`（或 `用户@目标IP`）。VS Code 不允许扩展改终端名，但你可以手动右键终端标签「重命名」，重命名后 `bastion_exec` 的 `terminal` 参数能按名字匹配。
 
+## 多窗口：AI 端点主导与切换
+
+每个 VS Code 窗口是一个独立扩展宿主、各自起一个 MCP 端点。**固定端口（默认 39311）只有第一个窗口能占住**
+—— 它叫「AI 端点主导窗口」，外部 AI（DSH 等固定连 39311 的客户端）永远连到它；后开的窗口自动退到随机端口。
+
+- **看得见**：底栏有一格 `$(radio-tower) AI: 本窗口` / `AI: 另一个窗口名`；
+- **可切换**：点那一格（或命令面板「**BastionShell: 让 AI 连到这个窗口（切换 AI 端点）**」）→
+  本窗口写一个交接信号 → 旧主导窗口主动让出 39311（它自己退到随机端口继续给本窗口 Copilot 用）→
+  本窗口接管。切完 DSH 再发指令，终端/AI 会话就开在当前窗口；DSH 面板读 `mcp.json` 也跟着一致；
+- **自动接管**：主导窗口关掉后，其余窗口约 1 秒内发现 39311 空出来就自动接管（并刷新 VS Code 的 MCP 定义），
+  DSH 不会一直连不上；
+- **只有主导窗口写 `~/.bastionshell/mcp.json` 的 `url` / `ownerPid` / `ownerName`** —— 副窗口不再覆盖它
+  （旧行为是"最后启动的窗口覆盖"，导致面板和工具指到不同窗口、窗口关掉后文件指向死端口）。
+- 想让某个窗口重新拿主导：点底栏那一格即可；若旧窗口卡死没响应，会明确提示"被「窗口名」(pid x) 占着"，关掉它再试。
+- 底栏那格可以在 `bastion.statusBarItems` 里去掉 `mcp` 隐藏（隐藏只影响显示，不影响切换/接管）。
+
 ## 配置
 
 - `bastion.terminalLocation`：新会话位置，`editor`（编辑器区，默认）或 `panel`（底部面板）。
@@ -1135,7 +1151,7 @@ AI 遇到需要人来的地方           →  你直接在终端里操作  →  
 - `bastion.deployTerminalPolicy`：部署结束后会话终端的处理，默认 `closeSuccess`。
 - `bastion.mcpEnabled`：把会话工具通过 **MCP** 暴露给 AI，默认 `true`（装完即自动注册给 VS Code；关掉则端点不启动）。
 - `bastion.mcpPort`：MCP 端点监听的本地端口，默认 `39311`（只在 `127.0.0.1` 上监听；被占用会自动退到随机端口）。
-- `bastion.statusBarItems`：底栏显示哪几个常驻格子，默认全部（`session` / `readonly` / `overwrite` / `keepterm` / `broadcast` / `forward`）。删掉某一项 = 不显示那一格；进度类格子不受此设置影响。
+- `bastion.statusBarItems`：底栏显示哪几个常驻格子，默认全部（`session` / `readonly` / `overwrite` / `keepterm` / `broadcast` / `forward` / `mcp`）。删掉某一项 = 不显示那一格；进度类格子不受此设置影响。
 - `bastion.menuHints.hostPrompt` / `hostPromptLoose` / `userPrompt` / `shellPrompt`：堡垒机菜单提示识别正则，留空用内置默认。
 
 配置文件都在 `~/.bastionshell/`，每份顶部都有中文说明，直接改文件即生效：

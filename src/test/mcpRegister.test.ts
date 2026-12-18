@@ -27,7 +27,7 @@ configValues.set('bastion.mcpPort', TEST_PORT)
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const vscode = require('vscode') as Record<string, unknown>
 
-const { registerMcp, ensureMcpServer, stopMcp, mcpEndpoint, mcpEnabled, MCP_PROVIDER_ID } =
+const { registerMcp, ensureMcpServer, stopMcp, mcpEndpoint, mcpEnabled, MCP_PROVIDER_ID, loadOrCreateState, writeState } =
   require('../mcpRegister') as typeof import('../mcpRegister')
 
 interface Captured {
@@ -123,9 +123,20 @@ test('端点信息落盘并能读回：重启后 token 和端口不变（粘一�
   assert.equal(h2.port, h.port, '重启后端口也要一样')
 })
 
-test('端口被占时不把随机端口写回文件（否则端口再也不固定了）', async () => {
+test('副窗口（端口被占、退随机端口）不写 mcp.json 的主导字段，也不改固定端口', async () => {
   await stopMcp() // 先把上一步的端点停掉，再占端口
-  // 占住目标端口，模拟「另一个 VS Code 窗口已经起了端点」
+  // 模拟「另一个 VS Code 窗口（主导）已经起了端点」：文件里先有一份它的主导信息
+  const state = loadOrCreateState()
+  writeState({
+    token: state.token,
+    port: TEST_PORT,
+    actualPort: TEST_PORT,
+    url: `http://127.0.0.1:${TEST_PORT}/mcp`,
+    ownerPid: 424242,
+    ownerName: '另一个窗口',
+    updatedAt: new Date().toISOString()
+  })
+  // 占住目标端口，模拟另一个窗口正听着
   const net = await import('net')
   const squatter = net.createServer()
   await new Promise<void>((r) => squatter.listen(TEST_PORT, '127.0.0.1', () => r()))
@@ -135,9 +146,19 @@ test('端口被占时不把随机端口写回文件（否则端口再也不固�
     assert.notEqual(h.port, TEST_PORT)
 
     const raw = fs.readFileSync(cfgPath(home, 'mcp.json'), 'utf8')
-    const parsed = parseJsonc(raw) as { port?: number; actualPort?: number }
+    const parsed = parseJsonc(raw) as {
+      port?: number
+      actualPort?: number
+      url?: string
+      ownerPid?: number
+      ownerName?: string
+    }
     assert.equal(parsed.port, TEST_PORT, '文件里的 port 仍要是设置要求的那个')
-    assert.equal(parsed.actualPort, h.port, '实际用的是随机端口 → 记进 actualPort')
+    // 新语义（0.4.15）：副窗口不覆盖主导信息 —— 否则面板/外部客户端会指到副窗口（或它关掉后的死端口）
+    assert.equal(parsed.actualPort, TEST_PORT, '副窗口不能把随机端口写进 actualPort')
+    assert.equal(parsed.url, `http://127.0.0.1:${TEST_PORT}/mcp`, '副窗口不能覆盖 url')
+    assert.equal(parsed.ownerPid, 424242, '副窗口不能改 ownerPid')
+    assert.equal(parsed.ownerName, '另一个窗口', '副窗口不能改 ownerName')
   } finally {
     await stopMcp()
     await new Promise<void>((r) => squatter.close(() => r()))

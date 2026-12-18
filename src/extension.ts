@@ -69,7 +69,7 @@ import {
   restoreLastReport
 } from './deployRun'
 import { execRemote, runProtocolSelfTest } from './aiBridge'
-import { currentMcpToken } from './mcpRegister'
+import { currentMcpToken , claimAiEndpoint } from './mcpRegister'
 import { getMcpEndpointInfo } from './state'
 import { showActionPanel } from './actionPanel'
 import { CredentialPanel } from './credentialPanel'
@@ -206,6 +206,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('bastion.connectProfile', connectProfile),
     vscode.commands.registerCommand('bastion.deleteProfile', deleteProfile),
     vscode.commands.registerCommand('bastion.setProfileProxy', setProfileProxy),
+    vscode.commands.registerCommand('bastion.claimAiEndpoint', claimAiEndpoint),
     vscode.commands.registerCommand('bastion.refreshProfiles', () => profilesProvider.refresh()),
     vscode.commands.registerCommand('bastion.uploadToSession', uploadToSession),
     vscode.commands.registerCommand('bastion.addDeployTask', addDeployTask),

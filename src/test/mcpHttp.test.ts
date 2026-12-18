@@ -10,7 +10,7 @@
 //   Authorization: Bearer <token>
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { startMcpHttpServer, newMcpToken, type McpHttpHandle } from '../core/mcpServer'
+import { PortInUseError, startMcpHttpServer, newMcpToken, type McpHttpHandle } from '../core/mcpServer'
 import { MCP_TOOL_DEFS, type McpSessionApi } from '../core/mcpTools'
 
 const TOKEN = newMcpToken()
@@ -190,6 +190,39 @@ test('端口被占时自动退到随机端口（不抛异常、功能不消失�
     assert.ok(second.port > 0)
   } finally {
     await second.close()
+    await first.close()
+  }
+})
+
+test('strictPort：固定端口被占时直接抛 PortInUseError（不悄悄退随机端口）；非 strict 仍回退', async () => {
+  const net = await import('net')
+  // 先拿一个空闲端口（listen(0) 再关掉）
+  const probe = net.createServer()
+  await new Promise<void>((r) => probe.listen(0, '127.0.0.1', () => r()))
+  const port = (probe.address() as { port: number }).port
+  await new Promise<void>((r) => probe.close(() => r()))
+
+  // 窗口 A：strict 拿到固定端口
+  const first = await startMcpHttpServer({ api: api(), token: TOKEN, port, strictPort: true, serverVersion: '1.2.3' })
+  try {
+    assert.equal(first.port, port)
+    assert.equal(first.portFallback, false)
+
+    // 窗口 B：strict 抢不到 → 抛 PortInUseError（交接/接管流程靠这个判断"端口还在别人手里"）
+    await assert.rejects(
+      () => startMcpHttpServer({ api: api(), token: TOKEN, port, strictPort: true, serverVersion: '1.2.3' }),
+      (e: unknown) => e instanceof PortInUseError && (e as PortInUseError).port === port
+    )
+
+    // 普通模式（副窗口）：照样回退随机端口
+    const fallback = await startMcpHttpServer({ api: api(), token: TOKEN, port, serverVersion: '1.2.3' })
+    try {
+      assert.equal(fallback.portFallback, true)
+      assert.notEqual(fallback.port, port)
+    } finally {
+      await fallback.close()
+    }
+  } finally {
     await first.close()
   }
 })

@@ -2,7 +2,7 @@
   "name": "bastion-vscode",
   "displayName": "BastionShell SSH",
   "description": "SSH 堡垒机终端：一次 MFA + 连接复用，多开会话 / 批量部署 / rz-sz 传输 / 端口转发 / 快捷命令；内置凭据管理（查看密码前须通过 Windows Hello、系统密码或本地 PIN）；13 个 MCP 工具让 Copilot / Cursor / Claude Code 直接操作你已登录的会话",
-  "version": "0.4.14",
+  "version": "0.4.15",
   "publisher": "xingzitian",
   "author": "杏子甜",
   "license": "MIT",
@@ -132,7 +132,8 @@
     "onCommand:bastion.selfTest",
     "onCommand:bastion.showActions",
     "onCommand:bastion.openWebPanel",
-    "onCommand:bastion.setProfileProxy"
+    "onCommand:bastion.setProfileProxy",
+    "onCommand:bastion.claimAiEndpoint"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -268,7 +269,8 @@
               "keepterm",
               "broadcast",
               "broadcastmode",
-              "forward"
+              "forward",
+              "mcp"
             ],
             "enumDescriptions": [
               "会话概览（几个会话、活动的是谁）—— 点它打开「总览与进度」面板",
@@ -277,7 +279,8 @@
               "「部署结束保留终端」开关（开着才显示）",
               "「广播输入」开关（开着才显示）",
               "广播模式（原样同步 / 整行发送，广播开着才显示）",
-              "运行中的端口转发条数"
+              "运行中的端口转发条数",
+              "AI 端点（本窗口主导 / 另一个窗口在主导）—— 点它可把 DSH 切到本窗口"
             ]
           },
           "default": [
@@ -287,7 +290,8 @@
             "keepterm",
             "broadcast",
             "broadcastmode",
-            "forward"
+            "forward",
+            "mcp"
           ],
           "markdownDescription": "底栏**显示哪几个常驻格子**（底栏是稀缺资源，嫌挤就删掉几个）。\n\n删除某一项 = 不显示那一格。**未知的名字会被忽略**；一个合法名字都没有时按「全部显示」处理（拼错不该让底栏空掉）。\n\n> 进度类格子（传输进度 / 部署进度 / MFA 倒计时）**不受此设置影响** —— 它们是临时反馈，关掉会让人不知道后台在干什么。\n\n改完立即生效，不用重启。"
         },
@@ -356,7 +360,8 @@
         "bastion.mcpPort": {
           "type": "number",
           "default": 39311,
-          "markdownDescription": "MCP 端点监听的本地端口（只在 `127.0.0.1` 上监听）。\n\n固定端口是为了让**外部 AI 客户端**（CodeBuddy / Trae / Cline 等）里粘的配置一直有效 —— 上次端口和 token 都记在 `~/.bastionshell/mcp.json` 里。端口被别的程序（比如另一个 VS Code 窗口）占用时会自动退到一个随机端口，并在日志里说明。"
+          "markdownDescription": "MCP 端点监听的本地端口（只在 `127.0.0.1` 上监听）。\n\n固定端口是为了让**外部 AI 客户端**（CodeBuddy / Trae / Cline 等）里粘的配置一直有效 —— 上次端口和 token 都记在 `~/.bastionshell/mcp.json` 里。端口被别的程序（比如另一个 VS Code 窗口）占用时会自动退到一个随机端口，并在日志里说明。",
+          "description": "MCP 端点监听的本地端口，默认 39311（只在 127.0.0.1 上监听）。多窗口时只有第一个窗口能占住它（AI 端点主导）；后开的窗口退到随机端口，可用底栏「AI 端点」或命令「让 AI 连到这个窗口」切换主导；主导窗口关掉后其余窗口会自动接管。"
         },
         "bastion.rsyncEnabled": {
           "type": "boolean",
@@ -860,6 +865,11 @@
       {
         "command": "bastion.setProfileProxy",
         "title": "设置这个档案的代理",
+        "category": "BastionShell"
+      },
+      {
+        "command": "bastion.claimAiEndpoint",
+        "title": "让 AI 连到这个窗口（切换 AI 端点）",
         "category": "BastionShell"
       }
     ],

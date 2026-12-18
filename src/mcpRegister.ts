@@ -22,7 +22,13 @@ import { configFilePath, readJsonFile, writeJsonFile } from './core/config'
 import { log } from './log'
 import { sessionApi } from './aiSessionApi'
 import { MCP_TOOL_DEFS } from './core/mcpTools'
-import { newMcpToken, startMcpHttpServer, toMcpTool, type McpHttpHandle } from './core/mcpServer'
+import { newMcpToken, PortInUseError, portInUse, startMcpHttpServer, toMcpTool, type McpHttpHandle } from './core/mcpServer'
+import { clearSlot, setSlot } from './status'
+import { isStatusSlotEnabled } from './slots'
+import { CLAIM_TTL_MS, OWNER_TICK_MS, claimIsFresh, decideOwnerTick, type ClaimSignal } from './core/mcpOwner'
+
+export { CLAIM_TTL_MS, OWNER_TICK_MS, claimIsFresh, decideOwnerTick } from './core/mcpOwner'
+export type { ClaimSignal } from './core/mcpOwner'
 import { setMcpEndpointInfo, terminals } from './state'
 import { loadActionRecords } from './core/actionLedgerIo'
 import { cancelExecJob } from './aiBridge'
@@ -47,6 +53,11 @@ interface McpState {
   actualPort?: number
   /** 这次实际可用的端点地址 */
   url?: string
+  /** 主导窗口：占着固定端口的那个 VS Code 窗口的扩展宿主 pid 与窗口名（只有主导窗口写） */
+  ownerPid?: number
+  ownerName?: string
+  /** 交接请求：别的窗口请求"让 AI 连到我"时写进来；主导窗口看到 pid≠自己就让出固定端口 */
+  claim?: ClaimSignal
   updatedAt?: string
 }
 
@@ -61,12 +72,17 @@ const MCP_STATE_HEADER = [
   '// port       = 设置 bastion.mcpPort 里要求的端口（下次启动就绑它）',
   '// actualPort = 这次实际绑上的端口。**端口被占用时会和 port 不同**，',
   '//              那就以 actualPort / url 为准（日志里也会说明）。',
+  '// ownerPid / ownerName = 当前「AI 端点主导窗口」（占着固定端口的那个 VS Code 窗口）；',
+  '//              只有主导窗口会写 url / actualPort / owner——副窗口退到随机端口，不覆盖这里。',
+  '// claim      = 另一个窗口请求接管的临时信号（交接完成会自动清掉）。',
   '//',
   '// ⚠️ token 等于「能在你的会话里执行命令」的钥匙，别贴给别人。',
   '//    想换一把：删掉本文件，下次启动会重新生成。'
 ].join('\n')
 
 let handle: McpHttpHandle | undefined
+/** 正在交接/接管固定端口（watchdog 此时不插手） */
+let claiming = false
 let starting: Promise<McpHttpHandle | undefined> | undefined
 let changeEmitter: vscode.EventEmitter<void> | undefined
 let lastError = ''
@@ -141,6 +157,95 @@ export function loadOrCreateState(): McpState {
  * 保证端点在跑（幂等）。失败不抛给调用方 —— 返回 undefined，并把原因记在日志里。
  * MCP 服务起不来不该影响堡垒机本身的任何功能。
  */
+/** 窗口名（给状态栏/交接提示用）：工作区名，没有就"未命名窗口" */
+function windowLabel(): string {
+  try {
+    const name = vscode.workspace.name
+    if (name) return name
+    const folders = vscode.workspace.workspaceFolders
+    if (folders && folders.length > 0) return folders.map((f) => f.name).join('+')
+  } catch {
+    /* ignore */
+  }
+  return '未命名窗口'
+}
+
+/** 这个 handle 是不是"占着固定端口的主导窗口" */
+function isPrimaryHandle(h: McpHttpHandle, state: McpState): boolean {
+  return state.port !== 0 && h.port === state.port
+}
+
+function endpointStateFor(h: McpHttpHandle, state: McpState): McpState {
+  return {
+    token: h.token,
+    port: state.port,
+    actualPort: h.port,
+    url: h.url,
+    ownerPid: process.pid,
+    ownerName: windowLabel(),
+    claim: undefined,
+    clients: state.clients,
+    updatedAt: new Date().toISOString()
+  }
+}
+
+/**
+ * 真正启动端点并把状态落好。
+ *  - strict: 固定端口抢不到就失败（交接/接管用）
+ *  - forceRandom: 直接用随机端口（让出固定端口后用）
+ *
+ * 只有"占着固定端口的主导窗口"才写 mcp.json 的 url / actualPort / owner*；
+ * 退到随机端口的副窗口**不写** —— 否则面板/外部客户端会指向副窗口（或死端口）。
+ */
+async function startMcp(
+  state: McpState,
+  opts: { strict?: boolean; forceRandom?: boolean } = {}
+): Promise<McpHttpHandle> {
+  const h = await startMcpHttpServer({
+    api: sessionApi,
+    token: state.token,
+    clients: state.clients ?? [],
+    port: opts.forceRandom ? 0 : state.port,
+    strictPort: opts.strict === true,
+    serverName: 'bastionshell',
+    serverVersion,
+    // 网页版行动面板的数据源（读 JSONL 账本）—— 协议层不 import vscode，所以在这里注入
+    ui: {
+      listActions: () => loadActionRecords(300)
+    },
+    // 作业的宿主能力由这边注入（协议层不 import vscode）：Tasks 的 tasks/cancel 与 cursorMoved 要用
+    jobs: {
+      cursorOf: (sessionId) => {
+        for (const [, term] of terminals) if (term.sessionId === sessionId) return term.screenCursor
+        return undefined
+      },
+      cancel: async (jobId) => {
+        await cancelExecJob({ jobId })
+      }
+    },
+    log: (m) => log(m)
+  })
+  handle = h
+  lastError = ''
+  setMcpEndpointInfo({ url: h.url, port: h.port, portFallback: h.portFallback, version: serverVersion })
+  const primary = isPrimaryHandle(h, state)
+  log(
+    `MCP 端点已启动：${h.url}（工具 ${MCP_TOOL_DEFS.length} 个` +
+      (h.portFallback ? `；端口 ${state.port} 被占，已退到随机端口` : primary ? '；本窗口是 AI 端点主导' : '') +
+      '）'
+  )
+  if (primary) writeState(endpointStateFor(h, state))
+  // ⚠️ 端口回退过 / 换了端点就必须让 VS Code **重新问一次**：它手里缓存的是上一次的 URL，
+  // 不刷新的话工具调用会打到错的端口（表现为「工具出错 / 连不上」）。
+  if (h.portFallback || primary) changeEmitter?.fire()
+  updateOwnerIndicator()
+  return h
+}
+
+/**
+ * 保证端点在跑（幂等）。失败不抛给调用方 —— 返回 undefined，并把原因记在日志里。
+ * MCP 服务起不来不该影响堡垒机本身的任何功能。
+ */
 export async function ensureMcpServer(): Promise<McpHttpHandle | undefined> {
   if (handle) return handle
   if (starting) return starting
@@ -148,51 +253,7 @@ export async function ensureMcpServer(): Promise<McpHttpHandle | undefined> {
 
   starting = (async () => {
     try {
-      const state = loadOrCreateState()
-      const h = await startMcpHttpServer({
-        api: sessionApi,
-        token: state.token,
-        clients: state.clients ?? [],
-        port: state.port,
-        serverName: 'bastionshell',
-        serverVersion,
-        // 网页版行动面板的数据源（读 JSONL 账本）—— 协议层不 import vscode，所以在这里注入
-        ui: {
-          listActions: () => loadActionRecords(300)
-        },
-        // 作业的宿主能力由这边注入（协议层不 import vscode）：Tasks 的 tasks/cancel 与 cursorMoved 要用
-        jobs: {
-          cursorOf: (sessionId) => {
-            for (const [, term] of terminals) if (term.sessionId === sessionId) return term.screenCursor
-            return undefined
-          },
-          cancel: async (jobId) => {
-            await cancelExecJob({ jobId })
-          }
-        },
-        log: (m) => log(m)
-      })
-      handle = h
-      lastError = ''
-      setMcpEndpointInfo({ url: h.url, port: h.port, portFallback: h.portFallback, version: serverVersion })
-      log(
-        `MCP 端点已启动：${h.url}（工具 ${MCP_TOOL_DEFS.length} 个` +
-          (h.portFallback ? `；端口 ${state.port} 被占，已退到随机端口` : '') +
-          '）'
-      )
-      // 把「这次实际绑上的端口/地址」也记进文件，方便排查；端口本身下次仍按设置来
-      writeState({
-        token: h.token,
-        port: state.port,
-        actualPort: h.port,
-        url: h.url,
-        clients: state.clients, // ← 签发的令牌必须带上（否则一次写回就"消失"了）
-        updatedAt: new Date().toISOString()
-      })
-      // ⚠️ 端口回退过就必须让 VS Code **重新问一次**：它手里缓存的是上一次的 URL，
-      // 不刷新的话工具调用会打到错的端口（表现为「工具出错 / 连不上」）。
-      if (h.portFallback) changeEmitter?.fire()
-      return h
+      return await startMcp(loadOrCreateState())
     } catch (e) {
       lastError = e instanceof Error ? e.message : String(e)
       log(`MCP 端点启动失败：${lastError}`)
@@ -202,6 +263,190 @@ export async function ensureMcpServer(): Promise<McpHttpHandle | undefined> {
     }
   })()
   return starting
+}
+
+/** 让出固定端口：停掉自己 → 直接用随机端口重启（不写 mcp.json 的主导字段） */
+async function yieldPrimary(): Promise<void> {
+  const before = handle
+  if (!before) return
+  log(`MCP：窗口「${windowLabel()}」让出固定端口（另一个窗口请求交接）`)
+  await stopMcp()
+  try {
+    await startMcp(loadOrCreateState(), { forceRandom: true })
+  } catch (e) {
+    lastError = e instanceof Error ? e.message : String(e)
+    log(`MCP：让出后重启随机端点失败：${lastError}`)
+  }
+  changeEmitter?.fire()
+  updateOwnerIndicator()
+}
+
+/** 自动接管固定端口：我本来是副窗口（随机端口），固定端口空出来了 → 停掉自己，改绑固定端口 */
+async function takeoverFixedPort(): Promise<void> {
+  if (claiming) return
+  claiming = true
+  try {
+    const state = loadOrCreateState()
+    log(`MCP：固定端口 ${state.port} 空出来了 —— 接管它（本窗口成为 AI 端点主导）`)
+    await stopMcp()
+    await startMcp(state, { strict: true })
+    changeEmitter?.fire()
+  } catch (e) {
+    lastError = e instanceof Error ? e.message : String(e)
+    log(`MCP：接管固定端口失败：${lastError}`)
+    // 恢复一个自己能用的端点（随机端口）
+    await ensureMcpServer()
+  } finally {
+    claiming = false
+    updateOwnerIndicator()
+  }
+}
+
+/** 当前是不是本窗口占着固定端口（给面板/命令用） */
+export function amPrimaryWindow(): boolean {
+  const state = readState()
+  return !!handle && !!state && isPrimaryHandle(handle, state)
+}
+
+/** 刷新"AI 端点"状态栏：让用户一眼看出 DSH 现在连的是哪个窗口，点一下可切过来 */
+function updateOwnerIndicator(): void {
+  if (!mcpEnabled() || !handle || !isStatusSlotEnabled('mcp')) {
+    clearSlot('mcp')
+    return
+  }
+  const state = readState()
+  const primary = !!state && isPrimaryHandle(handle, state)
+  if (primary) {
+    setSlot('mcp', {
+      text: '$(radio-tower) AI: 本窗口',
+      tooltip: '外部 AI（DSH）现在连的是本窗口（固定端口）。点一下可以查看/切换。',
+      command: 'bastion.claimAiEndpoint'
+    })
+    return
+  }
+  const ownerName = state?.ownerName || '另一个窗口'
+  const pid = state?.ownerPid ? `（pid ${state.ownerPid}）` : ''
+  setSlot('mcp', {
+    text: `$(radio-tower) AI: ${ownerName}`,
+    tooltip: `外部 AI（DSH）现在连的是另一个窗口：${ownerName}${pid}。点击把 AI 切到本窗口。`,
+    command: 'bastion.claimAiEndpoint'
+  })
+}
+
+/**
+ * 命令：让 AI 连到这个窗口（切换 MCP 固定端口的主导权）。
+ *
+ * 流程：写 claim 信号 → 旧主导窗口（watchdog）看到后让出固定端口 → 本窗口严格绑定固定端口、
+ * 更新 mcp.json → 固定 URL 的 AI 客户端（DSH）立刻落到本窗口，面板读 mcp.json 也一致。
+ */
+export async function claimAiEndpoint(): Promise<void> {
+  if (!mcpEnabled()) {
+    void vscode.window.showWarningMessage('MCP 端点是关的（bastion.mcpEnabled）—— 开了才能让 AI 连过来。')
+    return
+  }
+  if (claiming) return
+  const state0 = loadOrCreateState()
+  if (handle && isPrimaryHandle(handle, state0)) {
+    void vscode.window.showInformationMessage(`已经是本窗口了：AI（DSH）连的就是这里（${handle.url}）。`)
+    return
+  }
+  if (!handle) await ensureMcpServer()
+  const st = loadOrCreateState()
+  const me = process.pid
+  const myName = windowLabel()
+  writeState({
+    token: st.token,
+    port: st.port,
+    clients: st.clients,
+    claim: { pid: me, name: myName, at: new Date().toISOString() },
+    updatedAt: new Date().toISOString()
+  })
+  log(`MCP：本窗口（${myName}，pid ${me}）请求接管 AI 端点…`)
+  claiming = true
+  let ok = false
+  try {
+    const deadline = Date.now() + 8_000
+    while (Date.now() < deadline) {
+      try {
+        await stopMcp()
+        await startMcp(st, { strict: true })
+        ok = true
+        break
+      } catch (e) {
+        if (!(e instanceof PortInUseError)) throw e
+        await new Promise<void>((r) => setTimeout(r, 250))
+      }
+    }
+  } catch (e) {
+    lastError = e instanceof Error ? e.message : String(e)
+    log(`MCP：切换失败：${lastError}`)
+  } finally {
+    claiming = false
+    if (!ok) {
+      // 清掉自己的 claim，并恢复本窗口自己的端点（通常是随机端口）
+      const st2 = readState()
+      if (st2?.claim && st2.claim.pid === me) {
+        writeState({
+          token: st2.token,
+          port: st2.port,
+          clients: st2.clients,
+          claim: undefined,
+          updatedAt: new Date().toISOString()
+        })
+      }
+      await ensureMcpServer()
+      updateOwnerIndicator()
+    }
+  }
+  if (ok) {
+    updateOwnerIndicator()
+    void vscode.window.showInformationMessage(`已切到本窗口（${myName}）：DSH 再发指令，终端/AI 会话就会开在这里。`)
+    return
+  }
+  const cur = readState()
+  const blocker = cur?.ownerName || '另一个窗口'
+  const pid = cur?.ownerPid ? `（pid ${cur.ownerPid}）` : ''
+  void vscode.window.showWarningMessage(
+    `没能切到本窗口：固定端口 ${st.port} 还被「${blocker}」${pid}占着（它没让出，可能卡了）。先关掉或重载那个窗口再试。`
+  )
+}
+
+/** watchdog：每 ~1.2s 看一眼交接/接管/自我修复 */
+async function ownerTick(): Promise<void> {
+  // ⚠️ 没有活端点（刚 stop / 交接循环里）时不行动：否则会在 stop 的间隙把端口抢回来
+  if (!mcpEnabled() || claiming || !handle) return
+  try {
+    const state = readState()
+    if (!state || !state.port) return
+    const h = handle
+    const primary = !!h && isPrimaryHandle(h, state)
+    const free = !primary && !(await portInUse('127.0.0.1', state.port))
+    const action = decideOwnerTick({
+      selfPid: process.pid,
+      isPrimary: primary,
+      fixedPortFree: free,
+      state: { ownerPid: state.ownerPid, claim: state.claim },
+      now: Date.now()
+    })
+    if (action === 'yield') {
+      await yieldPrimary()
+      return
+    }
+    if (action === 'takeover') {
+      await takeoverFixedPort()
+      return
+    }
+    if (primary && h) {
+      // 自我修复：我占着固定端口，但 mcp.json 的 owner/url 不是我的（被旧版本窗口覆盖 / 文件被删）→ 重写
+      if (state.ownerPid !== process.pid || state.url !== h.url || state.ownerName !== windowLabel()) {
+        writeState(endpointStateFor(h, state))
+        log('MCP：修正 mcp.json 的主导信息（应为当前固定端口占用者）')
+      }
+    }
+    updateOwnerIndicator()
+  } catch (e) {
+    log(`MCP 主导检查出错：${(e as Error).message}`)
+  }
 }
 
 export async function stopMcp(): Promise<void> {
@@ -614,12 +859,24 @@ export function registerMcp(context: vscode.ExtensionContext): void {
   // 设置里改了开关/端口 → 让 VS Code 重新问一遍，并（必要时）停掉端点
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
+      // 底栏格子开关动了 → 刷新「AI 端点」那格是否显示
+      if (e.affectsConfiguration('bastion.statusBarItems')) updateOwnerIndicator()
       if (!e.affectsConfiguration('bastion.mcpEnabled') && !e.affectsConfiguration('bastion.mcpPort')) return
       changeEmitter?.fire()
-      if (!mcpEnabled()) void stopMcp()
-      else void ensureMcpServer()
+      if (!mcpEnabled()) {
+        void stopMcp()
+        clearSlot('mcp')
+      } else void ensureMcpServer()
     })
   )
+
+  // 主导权 watchdog：负责「另一个窗口请求交接时让出」「主导窗口关掉后自动接管」「修正 mcp.json」
+  const ownerTimer = setInterval(() => {
+    void ownerTick()
+  }, OWNER_TICK_MS)
+  ownerTimer.unref?.()
+  context.subscriptions.push({ dispose: () => clearInterval(ownerTimer) })
+  updateOwnerIndicator()
 
   // 端点随扩展激活就起来：这样外部客户端（CodeBuddy / Trae）不必等你在 VS Code 里发一次提问
   if (mcpEnabled()) {
