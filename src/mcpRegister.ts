@@ -324,11 +324,13 @@ function updateOwnerIndicator(): void {
     })
     return
   }
-  const ownerName = state?.ownerName || '另一个窗口'
+  const ownerName = state?.ownerName || ''
   const pid = state?.ownerPid ? `（pid ${state.ownerPid}）` : ''
+  // 两个窗口开了同一个工作区时名字一样 —— 显示「另一个窗口」比显示同名更不容易看糊涂
+  const label = ownerName && ownerName !== windowLabel() ? ownerName : '另一个窗口'
   setSlot('mcp', {
-    text: `$(radio-tower) AI: ${ownerName}`,
-    tooltip: `外部 AI（DSH）现在连的是另一个窗口：${ownerName}${pid}。点击把 AI 切到本窗口。`,
+    text: `$(radio-tower) AI: ${label}`,
+    tooltip: `外部 AI（DSH）现在连的是另一个窗口：${ownerName || '未命名窗口'}${pid}。点击把 AI 切到本窗口。`,
     command: 'bastion.claimAiEndpoint'
   })
 }
