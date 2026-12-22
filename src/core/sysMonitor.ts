@@ -339,3 +339,30 @@ export function formatPct(p: number | undefined): string {
   if (typeof p !== 'number' || !Number.isFinite(p)) return '…'
   return `${Math.round(Math.max(0, Math.min(100, p)))}%`
 }
+
+// ───────────────────────── 阈值（变黄/变红） ─────────────────────────
+
+export type AlertLevel = 'normal' | 'warn' | 'error'
+
+/** 底栏变黄/变红的默认阈值：CPU 70/85；内存 65/70（按"内存 70% 要红"的反馈定的） */
+export const MONITOR_THRESHOLD_DEFAULTS = { cpuWarn: 70, cpuError: 85, memWarn: 65, memError: 70 } as const
+
+/** 按阈值判等级：≥errorAt 红、≥warnAt 黄、否则正常 */
+export function severityLevel(pct: number | undefined, warnAt: number, errorAt: number): AlertLevel {
+  if (typeof pct !== 'number' || !Number.isFinite(pct)) return 'normal'
+  if (pct >= errorAt) return 'error'
+  if (pct >= warnAt) return 'warn'
+  return 'normal'
+}
+
+/**
+ * 规范化阈值：夹到 1–100，且保证 error > warn（用户在设置里写反了也不出怪行为）。
+ * 返回 `[warnAt, errorAt]`。
+ */
+export function normalizeThresholds(warnAt: number, errorAt: number, fallbackWarn = 70, fallbackError = 85): [number, number] {
+  const wRaw = Number.isFinite(warnAt) ? warnAt : fallbackWarn
+  const w = Math.max(1, Math.min(99, Math.round(wRaw)))
+  const eRaw = Number.isFinite(errorAt) ? errorAt : fallbackError
+  const e = Math.max(w + 1, Math.min(100, Math.round(eRaw)))
+  return [w, e]
+}

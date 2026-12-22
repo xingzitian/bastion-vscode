@@ -2,7 +2,7 @@
   "name": "bastion-vscode",
   "displayName": "BastionShell SSH",
   "description": "SSH 堡垒机终端：一次 MFA + 连接复用，多开会话 / 批量部署 / rz-sz 传输 / 端口转发 / 快捷命令；内置凭据管理（查看密码前须通过 Windows Hello、系统密码或本地 PIN）；13 个 MCP 工具让 Copilot / Cursor / Claude Code 直接操作你已登录的会话",
-  "version": "0.4.17",
+  "version": "0.4.18",
   "publisher": "xingzitian",
   "author": "杏子甜",
   "license": "MIT",
@@ -284,7 +284,7 @@
               "广播模式（原样同步 / 整行发送，广播开着才显示）",
               "运行中的端口转发条数",
               "AI 端点（本窗口主导 / 另一个窗口在主导）—— 点它可把 DSH 切到本窗口",
-              "性能监控（CPU 折线 + 内存）—— 只对直连 Linux 会话显示；点它看详情/暂停"
+              "性能监控（CPU 折线 + 内存 + 网络 ↓↑ 速率）—— 只对直连 Linux 会话显示；点它看详情/暂停"
             ]
           },
           "default": [
@@ -462,7 +462,7 @@
         "bastion.monitor.enabled": {
           "type": "boolean",
           "default": true,
-          "description": "底栏性能监控（默认开）：对「直连」且已连接的 Linux 会话显示 CPU 折线 + 内存；点底栏可看详情/暂停。走独立 exec 通道，不干扰终端。堡垒机会话、非 Linux 目标不显示。"
+          "description": "底栏性能监控（默认开）：对「直连」且已连接的 Linux 会话显示 CPU 折线 + 内存 + 网络 ↓↑ 速率；点底栏可看详情/暂停。走独立 exec 通道，不干扰终端。堡垒机会话、非 Linux 目标不显示。"
         },
         "bastion.monitor.interval": {
           "type": "number",
@@ -470,6 +470,34 @@
           "minimum": 1000,
           "maximum": 10000,
           "description": "性能监控的采样间隔（毫秒），默认 2000；范围 1000–10000（1–10 秒）。太短会增加远端与连接开销。"
+        },
+        "bastion.monitor.cpuWarnPct": {
+          "type": "number",
+          "default": 70,
+          "minimum": 1,
+          "maximum": 100,
+          "description": "CPU 使用率到达这个百分比 → 底栏 CPU 那格变黄（背景色）。默认 70。"
+        },
+        "bastion.monitor.cpuErrorPct": {
+          "type": "number",
+          "default": 85,
+          "minimum": 1,
+          "maximum": 100,
+          "description": "CPU 使用率到达这个百分比 → 底栏 CPU 那格变红（背景色）。默认 85；必须大于黄阈值。"
+        },
+        "bastion.monitor.memWarnPct": {
+          "type": "number",
+          "default": 65,
+          "minimum": 1,
+          "maximum": 100,
+          "description": "内存使用率到达这个百分比 → 底栏内存那格变黄（背景色）。默认 65。"
+        },
+        "bastion.monitor.memErrorPct": {
+          "type": "number",
+          "default": 70,
+          "minimum": 1,
+          "maximum": 100,
+          "description": "内存使用率到达这个百分比 → 底栏内存那格变红（背景色）。默认 70（按\"内存 70% 要红\"设的；嫌敏感就调高，比如 85）。"
         }
       }
     },

@@ -3,16 +3,19 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   MONITOR_COMMAND,
+  MONITOR_THRESHOLD_DEFAULTS,
   computeMetrics,
   formatPct,
   formatRate,
   formatShortBytes,
+  normalizeThresholds,
   parseDf,
   parseLoadavg,
   parseMeminfo,
   parseMonitorOutput,
   parseNetDev,
   parseProcStat,
+  severityLevel,
   sparkline,
   type SysSnapshot
 } from '../core/sysMonitor'
@@ -193,4 +196,28 @@ test('显示格式：字节/速率/百分比', () => {
   assert.equal(formatPct(12.3), '12%')
   assert.equal(formatPct(undefined), '…')
   assert.equal(formatPct(150), '100%')
+})
+
+test('阈值：默认值（内存 70% 红）+ 等级判定 + 写反/越界自动纠正', () => {
+  assert.deepEqual(MONITOR_THRESHOLD_DEFAULTS, { cpuWarn: 70, cpuError: 85, memWarn: 65, memError: 70 })
+
+  // 默认内存阈值：69% 黄、70% 红（用户反馈"内存 70% 也没红"）
+  assert.equal(severityLevel(69, MONITOR_THRESHOLD_DEFAULTS.memWarn, MONITOR_THRESHOLD_DEFAULTS.memError), 'warn')
+  assert.equal(severityLevel(70, MONITOR_THRESHOLD_DEFAULTS.memWarn, MONITOR_THRESHOLD_DEFAULTS.memError), 'error')
+  assert.equal(severityLevel(64.9, 65, 70), 'normal')
+  // 默认 CPU 阈值：70 黄、85 红
+  assert.equal(severityLevel(9, 70, 85), 'normal')
+  assert.equal(severityLevel(70, 70, 85), 'warn')
+  assert.equal(severityLevel(85, 70, 85), 'error')
+  // 边界/异常
+  assert.equal(severityLevel(undefined, 70, 85), 'normal')
+  assert.equal(severityLevel(NaN, 70, 85), 'normal')
+  assert.equal(severityLevel(100, 70, 85), 'error')
+  assert.equal(severityLevel(0, 70, 85), 'normal')
+
+  assert.deepEqual(normalizeThresholds(70, 85), [70, 85])
+  assert.deepEqual(normalizeThresholds(80, 70), [80, 81], 'error 必须大于 warn（写反了自动 +1）')
+  assert.deepEqual(normalizeThresholds(0, 200), [1, 100], '越界夹到 1–100')
+  assert.deepEqual(normalizeThresholds(100, 100), [99, 100], 'warn 最多 99，给 error 留位')
+  assert.deepEqual(normalizeThresholds(NaN, NaN, 65, 70), [65, 70], '非数字回退到默认')
 })

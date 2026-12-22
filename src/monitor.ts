@@ -16,11 +16,14 @@ import { clearSlot, setSlot } from './status'
 import { isStatusSlotEnabled } from './slots'
 import {
   MONITOR_COMMAND,
+  MONITOR_THRESHOLD_DEFAULTS,
   computeMetrics,
   formatPct,
   formatRate,
   formatShortBytes,
+  normalizeThresholds,
   parseMonitorOutput,
+  severityLevel,
   sparkline,
   type MonitorMetrics,
   type SysSnapshot
@@ -74,9 +77,32 @@ function flags(): { show: boolean } {
   return { show: isStatusSlotEnabled('monitor') }
 }
 
+/** 变黄/变红的阈值（设置里可调；默认：CPU 70/85、内存 65/70 —— 按用户要求"内存 70% 要红"） */
+function thresholds(): { cpuWarn: number; cpuError: number; memWarn: number; memError: number } {
+  const cfg = vscode.workspace.getConfiguration('bastion')
+  const num = (key: string, def: number): number => {
+    const v = Number(cfg.get<number>(key, def))
+    return Number.isFinite(v) ? v : def
+  }
+  const [cpuWarn, cpuError] = normalizeThresholds(
+    num('monitor.cpuWarnPct', MONITOR_THRESHOLD_DEFAULTS.cpuWarn),
+    num('monitor.cpuErrorPct', MONITOR_THRESHOLD_DEFAULTS.cpuError),
+    MONITOR_THRESHOLD_DEFAULTS.cpuWarn,
+    MONITOR_THRESHOLD_DEFAULTS.cpuError
+  )
+  const [memWarn, memError] = normalizeThresholds(
+    num('monitor.memWarnPct', MONITOR_THRESHOLD_DEFAULTS.memWarn),
+    num('monitor.memErrorPct', MONITOR_THRESHOLD_DEFAULTS.memError),
+    MONITOR_THRESHOLD_DEFAULTS.memWarn,
+    MONITOR_THRESHOLD_DEFAULTS.memError
+  )
+  return { cpuWarn, cpuError, memWarn, memError }
+}
+
 function clearSlotsOnly(): void {
   clearSlot('monitor')
   clearSlot('monitorMem')
+  clearSlot('monitorNet')
 }
 
 function resetTargetData(): void {
@@ -95,10 +121,18 @@ function clearMonitor(): void {
   resetTargetData()
 }
 
-function colorFor(pct: number | undefined, warnAt: number, errorAt: number): vscode.ThemeColor | undefined {
-  if (typeof pct !== 'number') return undefined
-  if (pct >= errorAt) return new vscode.ThemeColor('statusBarItem.errorForeground')
-  if (pct >= warnAt) return new vscode.ThemeColor('statusBarItem.warningForeground')
+/**
+ * 超阈值时给**背景色**（不是前景！）。
+ *
+ * ⚠️ 实测教训（2026-12-22 用户截图）：`statusBarItem.warningForeground` / `errorForeground`
+ * 在默认深色主题下都是**白色**（和状态栏默认文字一样）→ 设了等于没设，用户看到的就是"70% 也没红"。
+ * VS Code 的合法做法是设 `backgroundColor`（只允许 errorBackground / warningBackground），
+ * 它会自动配好对应的前景色（extensionHost 里的 ALLOWED_BACKGROUND_COLORS）。
+ */
+function bgFor(pct: number | undefined, warnAt: number, errorAt: number): vscode.ThemeColor | undefined {
+  const level = severityLevel(pct, warnAt, errorAt)
+  if (level === 'error') return new vscode.ThemeColor('statusBarItem.errorBackground')
+  if (level === 'warn') return new vscode.ThemeColor('statusBarItem.warningBackground')
   return undefined
 }
 
@@ -130,8 +164,17 @@ function buildTooltip(m: MonitorMetrics): vscode.MarkdownString {
       `磁盘 /：**${m.disk.usedPct}%**（${formatShortBytes(m.disk.used)} / ${formatShortBytes(m.disk.total)}）\n\n`
     )
   }
+  const t = thresholds()
+  md.appendMarkdown(
+    `_阈值：CPU ${t.cpuWarn}% 黄 / ${t.cpuError}% 红 · 内存 ${t.memWarn}% 黄 / ${t.memError}% 红（可在设置里改）_\n\n`
+  )
   md.appendMarkdown('_点击：查看详情 / 暂停 / 采样间隔_')
   return md
+}
+
+function netText(m: MonitorMetrics): string {
+  if (m.netRxPerSec === undefined) return '$(cloud) ↓ … ↑ …'
+  return `$(cloud) ↓ ${formatRate(m.netRxPerSec)} ↑ ${formatRate(m.netTxPerSec ?? 0)}`
 }
 
 function render(m: MonitorMetrics): void {
@@ -140,19 +183,25 @@ function render(m: MonitorMetrics): void {
     return
   }
   const tip = buildTooltip(m)
+  const t = thresholds()
   const cpuPct = formatPct(m.cpuPct)
   const spark = sparkline(cpuHistory, SPARK_WIDTH)
   setSlot('monitor', {
     text: `$(pulse) CPU ${cpuPct} ${spark}`,
     tooltip: tip,
     command: 'bastion.monitorDetails',
-    color: colorFor(m.cpuPct, 70, 85)
+    backgroundColor: bgFor(m.cpuPct, t.cpuWarn, t.cpuError)
   })
   setSlot('monitorMem', {
     text: `$(server) 内存 ${formatPct(m.memPct)} ${formatShortBytes(m.memUsed)}/${formatShortBytes(m.memTotal)}`,
     tooltip: tip,
     command: 'bastion.monitorDetails',
-    color: colorFor(m.memPct, 80, 90)
+    backgroundColor: bgFor(m.memPct, t.memWarn, t.memError)
+  })
+  setSlot('monitorNet', {
+    text: netText(m),
+    tooltip: tip,
+    command: 'bastion.monitorDetails'
   })
 }
 
@@ -162,6 +211,7 @@ function renderPaused(): void {
     return
   }
   clearSlot('monitorMem')
+  clearSlot('monitorNet')
   setSlot('monitor', {
     text: '$(debug-pause) 监控已暂停',
     tooltip: new vscode.MarkdownString('**性能监控已暂停** —— 点击继续或查看详情'),
@@ -293,6 +343,13 @@ export function initMonitor(): vscode.Disposable {
       }
       paused = false
       startTimer()
+      return
+    }
+    if (e.affectsConfiguration('bastion.monitor')) {
+      // 只改了阈值（黄/红）→ 立刻按新阈值重画，不用等下一次采样
+      if (paused) renderPaused()
+      else if (metrics && pickTarget()) render(metrics)
+      else clearSlotsOnly()
       return
     }
     if (e.affectsConfiguration('bastion.statusBarItems')) {

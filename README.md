@@ -174,7 +174,10 @@ bastionshell run xzt --exec "systemctl status nginx"
 
 - `$(pulse) CPU 12% ▁▂▃▄▅▆▇▆▅▄` —— **一条文本折线**（8 级方块 `▁▂▃▄▅▆▇█`，最近 10 次采样；前面不足用 `·` 占位）；
 - `$(server) 内存 61% 3.1G/7.8G`；
-- 超过阈值会变色：CPU ≥70% 黄 / ≥85% 红；内存 ≥80% 黄 / ≥90% 红；
+- `$(cloud) ↓ 1.2 MB/s ↑ 34 KB/s` —— 实时网络收发速率（流量最大的那块非 lo 网卡，和悬停明细里的一致）；
+- 超过阈值会**整格变背景色**（黄 / 红）：默认 **CPU ≥70% 黄 / ≥85% 红**，**内存 ≥65% 黄 / ≥70% 红**；阈值可在设置里调：
+  `bastion.monitor.cpuWarnPct` / `cpuErrorPct` / `memWarnPct` / `memErrorPct`（error 必须大于 warn，写反了会自动 +1）。
+  > 为什么用背景色：`statusBarItem.warningForeground/errorForeground` 在默认深色主题里都是**白色**（和状态栏文字一样），只设前景色等于没设；VS Code 只允许 `errorBackground` / `warningBackground` 两种背景色，设了它会自动配对前景色。
 - **悬停**看完整明细（CPU 每核/负载/网络 ↓↑ 速率/磁盘 `/`/Swap + 30 点折线）；
 - **点一下**打开 QuickPick 详情：每核 CPU、负载、网络（流量最大的非 lo 网卡）、磁盘、已采样次数，并可**暂停/继续**、跳到采样间隔设置。
 
@@ -182,7 +185,7 @@ bastionshell run xzt --exec "systemctl status nginx"
 
 - **只对直连会话生效**（堡垒机会话的 exec 落在堡垒机上，不是菜单选的目标机）；**目标须是 Linux**（读 `/proc`；macOS/BSD/Windows 不显示）；会话没连上/断了不显示；
 - **不碰终端**：采样走同一条已认证连接上的**独立 exec 通道**（非交互、不占 PTY、不用哨兵），不会打断你或 AI 正在跑的命令；跑的是固定只读命令（`cat /proc/*` + `df -Pk /`），不需要 root；
-- 采样间隔 `bastion.monitor.interval`（默认 2000ms，1000–10000）；总开关 `bastion.monitor.enabled`（默认 true）；底栏这两格可在 `bastion.statusBarItems` 里去掉 `monitor` 隐藏；
+- 采样间隔 `bastion.monitor.interval`（默认 2000ms，1000–10000）；总开关 `bastion.monitor.enabled`（默认 true）；底栏这三格可在 `bastion.statusBarItems` 里去掉 `monitor` 隐藏；
 - 连续 3 次采样失败/目标不是 Linux → 本会话不再尝试（日志说明原因），不会每 2 秒敲一次。
 
 
@@ -1196,7 +1199,8 @@ AI 遇到需要人来的地方           →  你直接在终端里操作  →  
 - `bastion.sshConfigPath`：「从 ~/.ssh/config 导入档案」读哪个文件，默认 `~/.ssh/config`（只读）。
 - `bastion.deployTerminalPolicy`：部署结束后会话终端的处理，默认 `closeSuccess`。
 - `bastion.mcpEnabled`：把会话工具通过 **MCP** 暴露给 AI，默认 `true`（装完即自动注册给 VS Code；关掉则端点不启动）。
-- `bastion.monitor.enabled` / `bastion.monitor.interval`：底栏性能监控（直连 Linux）总开关（默认开）与采样间隔（默认 2000ms，1000–10000）。
+- `bastion.monitor.enabled` / `bastion.monitor.interval`：底栏性能监控（直连 Linux：CPU 折线 + 内存 + 网络）总开关（默认开）与采样间隔（默认 2000ms，1000–10000）。
+- `bastion.monitor.cpuWarnPct` / `cpuErrorPct` / `memWarnPct` / `memErrorPct`：底栏变黄/变红的阈值，默认 CPU 70/85、内存 65/70（内存 70% 即红）。
 - `bastion.mcpPort`：MCP 端点监听的本地端口，默认 `39311`（只在 `127.0.0.1` 上监听；被占用会自动退到随机端口）。
 - `bastion.statusBarItems`：底栏显示哪几个常驻格子，默认全部（`session` / `readonly` / `overwrite` / `keepterm` / `broadcast` / `forward` / `mcp` / `monitor`）。删掉某一项 = 不显示那一格；进度类格子不受此设置影响。
 - `bastion.menuHints.hostPrompt` / `hostPromptLoose` / `userPrompt` / `shellPrompt`：堡垒机菜单提示识别正则，留空用内置默认。
