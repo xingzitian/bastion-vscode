@@ -345,6 +345,65 @@ export class SharedConnection {
     return this.client;
   }
 
+  /**
+   * 在同一条已认证连接上跑一条**只读短命令**（独立 exec 通道，用完即关）。
+   *
+   * 给性能监控这类「我们自己发的固定遥测命令」用：
+   *   - 不占 PTY、不写终端、不经过 `exec` 的哨兵/静默判定 → **不会**打断用户或 AI 正在跑的命令；
+   *   - 只接受调用方写死的命令（当前仅 `MONITOR_COMMAND`），不是给用户/AI 执行命令的入口。
+   * 超时 / 打不开通道 / 连接断开都返回可读的 `error`，不抛异常。
+   */
+  execReadOnly(
+    command: string,
+    timeoutMs = 5000
+  ): Promise<{ output: string; exitCode?: number; error?: string; timedOut?: boolean }> {
+    return new Promise((resolve) => {
+      if (this.dead || !this.client) {
+        resolve({ output: '', error: '连接已断开' });
+        return;
+      }
+      let settled = false;
+      let output = '';
+      let chan: ClientChannel | undefined;
+      let timer: NodeJS.Timeout | undefined;
+      const finish = (r: { output: string; exitCode?: number; error?: string; timedOut?: boolean }): void => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        resolve(r);
+      };
+      timer = setTimeout(() => {
+        try {
+          chan?.close?.();
+        } catch {
+          /* ignore */
+        }
+        finish({ output, error: `执行超时（${timeoutMs}ms）`, timedOut: true });
+      }, timeoutMs);
+      try {
+        this.client.exec(command, (err, stream) => {
+          if (err || !stream) {
+            finish({ output, error: err?.message ?? '打不开 exec 通道' });
+            return;
+          }
+          chan = stream;
+          stream.on('data', (d: Buffer) => {
+            if (output.length < 256 * 1024) output += d.toString('utf8');
+          });
+          stream.stderr?.on('data', (d: Buffer) => {
+            if (output.length < 256 * 1024) output += d.toString('utf8');
+          });
+          stream.on('close', (code?: number) => {
+            finish({ output, exitCode: typeof code === 'number' ? code : undefined });
+          });
+          stream.on('error', (e: Error) => finish({ output, error: e.message }));
+        });
+      } catch (e) {
+        finish({ output, error: (e as Error).message });
+      }
+    });
+  }
+
   onClose(cb: () => void): void {
     this.closeListeners.push(cb);
   }

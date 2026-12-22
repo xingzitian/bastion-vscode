@@ -27,7 +27,8 @@ export const STATUS_SLOT_KEYS = [
   'broadcast',
   'broadcastmode',
   'forward',
-  'mcp'
+  'mcp',
+  'monitor'
 ] as const
 export type StatusSlotKey = (typeof STATUS_SLOT_KEYS)[number]
 

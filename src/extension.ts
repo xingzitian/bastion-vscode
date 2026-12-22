@@ -14,6 +14,7 @@ import * as vscode from 'vscode'
 import * as path from 'path'
 import { BastionProfilesProvider } from './profilesTree'
 import { importSshConfig } from './sshConfigImport'
+import { initMonitor, monitorDetails } from './monitor'
 import { DeployTasksProvider } from './deployTree'
 import { QuickCommandsProvider, getQuickCommands, QUICK_COMMANDS_FILE } from './quickCommands'
 import { ForwardRulesProvider, getForwardRules, FORWARD_FILE, FORWARD_HEADER } from './forward'
@@ -205,6 +206,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('bastion.connect', connect),
     vscode.commands.registerCommand('bastion.addProfile', addProfile),
     vscode.commands.registerCommand('bastion.importSshConfig', importSshConfig),
+    vscode.commands.registerCommand('bastion.monitorDetails', monitorDetails),
     vscode.commands.registerCommand('bastion.connectProfile', connectProfile),
     vscode.commands.registerCommand('bastion.deleteProfile', deleteProfile),
     vscode.commands.registerCommand('bastion.setProfileProxy', setProfileProxy),
@@ -456,6 +458,8 @@ export function activate(context: vscode.ExtensionContext): void {
   // MCP：把同一批会话工具通过 MCP 暴露出去（VS Code 里的 Copilot 等支持 MCP 的助手可用）
   registerSessionBindingsView(context) // 状态栏/面板：AI 与会话的绑定关系    initProfiles(context) // 钥匙串读写（offerPasswordReset / 清除密码命令要用）
   registerMcp(context)
+  // 性能监控：直连 Linux 会话的底栏 CPU 折线 + 内存（采样走独立 exec 通道，不碰终端）
+  context.subscriptions.push(initMonitor())
 }
 
 export function deactivate(): void {

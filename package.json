@@ -2,7 +2,7 @@
   "name": "bastion-vscode",
   "displayName": "BastionShell SSH",
   "description": "SSH 堡垒机终端：一次 MFA + 连接复用，多开会话 / 批量部署 / rz-sz 传输 / 端口转发 / 快捷命令；内置凭据管理（查看密码前须通过 Windows Hello、系统密码或本地 PIN）；13 个 MCP 工具让 Copilot / Cursor / Claude Code 直接操作你已登录的会话",
-  "version": "0.4.16",
+  "version": "0.4.17",
   "publisher": "xingzitian",
   "author": "杏子甜",
   "license": "MIT",
@@ -134,7 +134,8 @@
     "onCommand:bastion.openWebPanel",
     "onCommand:bastion.setProfileProxy",
     "onCommand:bastion.claimAiEndpoint",
-    "onCommand:bastion.importSshConfig"
+    "onCommand:bastion.importSshConfig",
+    "onCommand:bastion.monitorDetails"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -271,7 +272,8 @@
               "broadcast",
               "broadcastmode",
               "forward",
-              "mcp"
+              "mcp",
+              "monitor"
             ],
             "enumDescriptions": [
               "会话概览（几个会话、活动的是谁）—— 点它打开「总览与进度」面板",
@@ -281,7 +283,8 @@
               "「广播输入」开关（开着才显示）",
               "广播模式（原样同步 / 整行发送，广播开着才显示）",
               "运行中的端口转发条数",
-              "AI 端点（本窗口主导 / 另一个窗口在主导）—— 点它可把 DSH 切到本窗口"
+              "AI 端点（本窗口主导 / 另一个窗口在主导）—— 点它可把 DSH 切到本窗口",
+              "性能监控（CPU 折线 + 内存）—— 只对直连 Linux 会话显示；点它看详情/暂停"
             ]
           },
           "default": [
@@ -292,7 +295,8 @@
             "broadcast",
             "broadcastmode",
             "forward",
-            "mcp"
+            "mcp",
+            "monitor"
           ],
           "markdownDescription": "底栏**显示哪几个常驻格子**（底栏是稀缺资源，嫌挤就删掉几个）。\n\n删除某一项 = 不显示那一格。**未知的名字会被忽略**；一个合法名字都没有时按「全部显示」处理（拼错不该让底栏空掉）。\n\n> 进度类格子（传输进度 / 部署进度 / MFA 倒计时）**不受此设置影响** —— 它们是临时反馈，关掉会让人不知道后台在干什么。\n\n改完立即生效，不用重启。"
         },
@@ -454,6 +458,18 @@
           "type": "string",
           "default": "",
           "description": "「从 ~/.ssh/config 导入档案」读哪个文件；留空 = 默认 ~/.ssh/config。只读（不会写回客户机上的 ssh 配置）。"
+        },
+        "bastion.monitor.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "底栏性能监控（默认开）：对「直连」且已连接的 Linux 会话显示 CPU 折线 + 内存；点底栏可看详情/暂停。走独立 exec 通道，不干扰终端。堡垒机会话、非 Linux 目标不显示。"
+        },
+        "bastion.monitor.interval": {
+          "type": "number",
+          "default": 2000,
+          "minimum": 1000,
+          "maximum": 10000,
+          "description": "性能监控的采样间隔（毫秒），默认 2000；范围 1000–10000（1–10 秒）。太短会增加远端与连接开销。"
         }
       }
     },
@@ -883,6 +899,11 @@
         "title": "从 ~/.ssh/config 导入档案…",
         "category": "BastionShell",
         "icon": "$(cloud-download)"
+      },
+      {
+        "command": "bastion.monitorDetails",
+        "title": "性能监控详情",
+        "category": "BastionShell"
       }
     ],
     "keybindings": [

@@ -1,3 +1,27 @@
+## 0.4.17
+
+### 新增：底栏性能监控（像 MobaXterm 那样看直连 Linux 的 CPU/内存/负载/网络/磁盘）
+
+**只做 VS Code 底栏、不开 webview**（按你的要求）：
+
+- 底栏两格（默认开，可 `bastion.statusBarItems` 去掉 `monitor`）：
+  - `$(pulse) CPU 12% ▁▂▃▄▅▆▇▆▅▄` —— **文本折线**（8 级方块 `▁▂▃▄▅▆▇█`，最近 10 次采样；不足用 `·` 占位）；
+  - `$(server) 内存 61% 3.1G/7.8G`；
+  - 阈值变色：CPU ≥70% 黄 / ≥85% 红；内存 ≥80% 黄 / ≥90% 红；
+- 悬停看完整明细（CPU 每核、内存/Swap、负载、网络 ↓↑ 速率、磁盘 `/`、30 点折线）；
+- 点击 → 原生 QuickPick 详情（每核、负载、网络（流量最大的非 lo 网卡）、磁盘、采样次数）+ **暂停/继续** + 采样间隔设置入口；
+- **只对直连 Linux 会话**生效：堡垒机会话不显示（exec 落在堡垒机，不是目标机）；非 Linux（没有 `/proc`）不显示；没连上/断开不显示；
+- **不碰终端**：采样走同一条已认证连接上的**独立 exec 通道**（`SharedConnection.execReadOnly`，非交互、不占 PTY、不用哨兵/静默判定），不打断用户/AI 正在跑的命令；固定只读命令（`cat /proc/stat|meminfo|loadavg|net/dev|uptime` + `df -Pk /`），免 root；
+- 第一次采样只出内存/负载（CPU% 与网络速率要前后两次差值）；两次间隔 >30 秒按"太旧"跳过 CPU/速率；计数器回绕/重启安全；
+- 连续 3 次失败或非 Linux → 本会话不再尝试（日志说明原因），不每 2 秒敲一次；采样期间串行（不重叠）；
+- 设置：`bastion.monitor.enabled`（默认 true）、`bastion.monitor.interval`（默认 2000ms，1000–10000）。
+
+**为什么是文本折线**：VS Code 状态栏只能放文字 + codicon（查过本机 codicon：`pulse`/`server`/`graph` 有，`bar-chart`/`speedometer`/`line-chart` 没有），放不了图片/SVG；详情放 tooltip + QuickPick。
+
+**测试**：新增 9 条纯逻辑用例（解析 /proc/stat、meminfo 回退、net/dev 去 lo、df、nosys；CPU/每核/网络差值；>30s 与回绕；sparkline；格式）。
+真机 e2e（直连测试机，2026-12-22）：终端里正跑 `sleep 4` 时并发走独立 exec 采样两轮 → 采到 CPU 2.2%、内存 462M/1.9G、eth0 778 B/s / 2.5 KB/s、磁盘 14%；
+终端里的 `sleep` 正常结束、终端未被 `::stat` 污染；3 条并发 exec 全 ok；`execReadOnly` 超时 300ms 正确返回 timedOut 不挂住。
+
 ## 0.4.16
 
 ### 新增：从 `~/.ssh/config` 导入连接档案（只读、单向）
