@@ -19,6 +19,7 @@ import {
   beginUpload,
   getTransferHistory,
   clearTransferHistory,
+  recordSftpTransfer,
   TransferItem,
   TRANSFER_FILE
 } from '../transfer'
@@ -200,6 +201,75 @@ test('树节点 contextValue：只有「失败 + 有本地路径」才给重试�
   assert.equal(mk({ ok: false, direction: 'receive' }).contextValue, 'transfer', '下载失败不给重试')
   assert.equal(mk({ ok: true, retryPaths: ['p'] }).contextValue, 'transfer', '成功不给重试')
   assert.equal(mk({ ok: null }).contextValue, 'transfer', '进行中不给重试')
+})
+
+test('recordSftpTransfer：SFTP 传输也进历史（method/remotePath/note 落盘）；失败带 retryPaths 才给重试', () => {
+  clearTransferHistory()
+  recordSftpTransfer({
+    direction: 'send',
+    name: 'app.conf',
+    ok: true,
+    bytes: 1234,
+    remotePath: '/etc/app/app.conf',
+    note: 'AI 写入（bastion_write）：内容走传输通道写入，本机无源文件，不能重试',
+    startedAt: 1000,
+    endedAt: 2000
+  })
+  recordSftpTransfer({
+    direction: 'send',
+    name: 'bad.conf',
+    ok: false,
+    error: 'Permission denied',
+    remotePath: '/etc/app/bad.conf',
+    localPath: 'C:\\tmp\\bad.conf',
+    retryPaths: ['C:\\tmp\\bad.conf'],
+    startedAt: 3000,
+    endedAt: 3500
+  })
+  const h = getTransferHistory()
+  assert.equal(h.length, 2, 'SFTP 记录也要进历史（以前只有 zmodem 会进）')
+  assert.equal(h[0].name, 'bad.conf', '最新的在最前')
+  assert.equal(h[0].method, 'sftp')
+  assert.equal(h[0].ok, false)
+  assert.equal(h[0].error, 'Permission denied')
+  assert.deepEqual(h[0].retryPaths, ['C:\\tmp\\bad.conf'])
+  assert.equal(h[1].method, 'sftp')
+  assert.equal(h[1].remotePath, '/etc/app/app.conf')
+  assert.equal(h[1].localPath, undefined, 'AI 写入没有本地源文件 → 不记 localPath')
+  assert.equal(h[1].speed, 1234, '1.2KB / 1s ≈ 1234 B/s')
+  assert.match(h[1].note ?? '', /AI 写入/)
+
+  // 落盘：历史文件里也要带 method（重启后还能看出是 SFTP）
+  const raw = fs.readFileSync(cfgPath(home, TRANSFER_FILE), 'utf8')
+  assert.match(raw, /"method": "sftp"/)
+
+  // 树节点：描述里带 SFTP；tooltip 里有通道/远端/备注
+  const item = new TransferItem(h[1])
+  assert.match(String(item.description), /SFTP/)
+  const tip = String((item.tooltip as { value?: string }).value ?? '')
+  assert.match(tip, /通道：SFTP/)
+  assert.match(tip, /远端：`\/etc\/app\/app\.conf`/)
+  assert.match(tip, /备注：AI 写入/)
+  assert.equal(item.contextValue, 'transfer', '没有本机源文件 → 不给重试')
+  assert.equal(new TransferItem(h[0]).contextValue, 'transferFailed')
+})
+
+test('zmodem 记录会带 method（上传 rz / 下载 sz），旧记录没有这个字段也能正常显示', () => {
+  clearTransferHistory()
+  beginUpload([path.join(home, 'zm.txt')])
+  trackTransfer(ev({ type: 'start', name: 'zm.txt', bytesTotal: 10 }, 'zm1'))
+  trackTransfer(ev({ type: 'end', name: 'zm.txt', bytesSent: 10, bytesTotal: 10, localPath: path.join(home, 'zm.txt') }, 'zm1'))
+  trackTransfer(ev({ type: 'start', name: 'down.bin', direction: 'receive', bytesTotal: 5 }, 'zm2'))
+  trackTransfer(ev({ type: 'end', name: 'down.bin', direction: 'receive', bytesSent: 5, bytesTotal: 5, localPath: path.join(home, 'down.bin') }, 'zm2'))
+  const h = getTransferHistory()
+  const send = h.find((r) => r.name === 'zm.txt')!
+  const recv = h.find((r) => r.name === 'down.bin')!
+  assert.equal(send.method, 'rz')
+  assert.equal(recv.method, 'sz')
+  // 旧记录（没有 method）渲染不炸
+  const old = new TransferItem({ id: 'old', direction: 'send', name: 'legacy.bin', bytesSent: 1, bytesTotal: 1, ok: true, startedAt: 0, endedAt: 1 })
+  assert.equal(old.description, '↑ 1 B · 0.0s')
+  assert.match(String((old.tooltip as { value?: string }).value ?? ''), /zmodem（旧记录没写通道）/)
 })
 
 after(() => disposeSlots())

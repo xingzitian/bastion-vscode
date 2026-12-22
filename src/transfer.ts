@@ -21,9 +21,11 @@ export interface TransferRecord {
   name: string
   bytesSent: number
   bytesTotal: number
-  /** 本地文件绝对路径：上传是源文件，下载是落盘目标 */
+  /** 本地文件绝对路径：上传是源文件，下载是落盘目标（AI 写入/读取的临时文件不记，见 note） */
   localPath?: string
-  /** 上传用：要重试就把这批文件再传一次 */
+  /** 远端文件绝对路径（SFTP 传输会记；zmodem 的旧记录可能没有） */
+  remotePath?: string
+  /** 上传用：要重试就把这批文件再传一次（只有本地源文件还在的才给） */
   retryPaths?: string[]
   ok: boolean | null
   error?: string
@@ -31,6 +33,10 @@ export interface TransferRecord {
   endedAt?: number
   /** 平均速率（字节/秒） */
   speed?: number
+  /** 走哪条通道：sftp / rz / sz（旧版只记 zmodem 的记录没有这个字段） */
+  method?: 'sftp' | 'rz' | 'sz'
+  /** 备注（例如「AI 写入：本机无源文件」「远端已有同大小文件，跳过」） */
+  note?: string
 }
 
 export const TRANSFER_FILE = 'transferHistory.jsonc'
@@ -43,11 +49,14 @@ export const TRANSFER_HEADER = [
   '// 一般不用手改；删掉整个文件等于清空历史。',
   '// ------------------------------------------------------------',
   '// 字段说明：',
-  '//   direction  "send"=上传（rz）  "receive"=下载（sz）',
+  '//   direction  "send"=上传  "receive"=下载',
   '//   name       文件名',
   '//   bytesSent  实际传输字节数',
   '//   bytesTotal 文件总字节数',
-  '//   localPath  本地路径（上传是源文件，下载是落盘位置）',
+  '//   localPath  本地路径（上传是源文件，下载是落盘位置；AI 写入/读取的临时文件不记）',
+  '//   remotePath 远端路径（SFTP 会记；旧记录可能没有）',
+  '//   method     通道：sftp / rz / sz（旧记录没有这个字段 = zmodem）',
+  '//   note       备注（AI 写入/读取、跳过同大小文件等）',
   '//   ok         true=成功 false=失败',
   '//   error      失败原因（成功时没有这个字段）',
   '//   startedAt / endedAt  起止时间（毫秒时间戳）',
@@ -208,7 +217,8 @@ export function trackTransfer(p: ZmodemEventPayload): void {
       localPath: local,
       retryPaths: direction === 'send' && local ? [local] : undefined,
       ok: null,
-      startedAt: now
+      startedAt: now,
+      method: direction === 'send' ? 'rz' : 'sz'
     }
     active.set(r.id, r)
     renderSlot()
@@ -236,7 +246,8 @@ export function trackTransfer(p: ZmodemEventPayload): void {
       localPath: local,
       retryPaths: undefined,
       ok: null,
-      startedAt: now
+      startedAt: now,
+      method: direction === 'send' ? 'rz' : 'sz'
     }
     if (direction === 'send' && done.localPath) done.retryPaths = [done.localPath]
     done.bytesSent = p.bytesSent ?? done.bytesSent
@@ -256,11 +267,70 @@ export function trackTransfer(p: ZmodemEventPayload): void {
       bytesTotal: p.bytesTotal ?? 0,
       localPath: local,
       ok: null,
-      startedAt: now
+      startedAt: now,
+      method: direction === 'send' ? 'rz' : 'sz'
     }
     finish(target, false, p.message)
   }
   // 'info' 不入历史（只是会话级的提示）
+}
+
+/** SFTP 通道的传输记录输入（人类拖拽上传 / AI 的 push/write/read/pull 都走这里） */
+export interface SftpTransferInput {
+  direction: 'send' | 'receive'
+  name: string
+  ok: boolean
+  /** 已传字节（成功时的文件大小） */
+  bytes?: number
+  bytesTotal?: number
+  /** 本地路径；AI 写入/读取的临时文件请传 undefined（别在历史里留一个马上就被删掉的路径） */
+  localPath?: string
+  remotePath?: string
+  error?: string
+  note?: string
+  /** 开始/结束时间（不传按 now）。传了才能算平均速率 / 用时 */
+  startedAt?: number
+  endedAt?: number
+  /** 上传失败且本机源文件还在 → 给重试菜单；AI 写入的临时文件不要给 */
+  retryPaths?: string[]
+}
+
+/**
+ * 记一次 **SFTP** 传输到传输历史（`trackTransfer` 只管 zmodem 事件）。
+ *
+ * 为什么需要它（2026-12-22 反馈）：直连会话的传输默认走 SFTP（不经过终端 zmodem 事件流），
+ * 所以 `bastion_write` / `bastion_push` / 人工拖拽上传这些**从来没进过传输历史** ——
+ * 历史上最后一条还是 11-20 走 rz 的那批。现在 SFTP 的成功/失败也统一记一条。
+ *
+ * 不闪状态栏（SFTP 很快，且 AI 写入可能很频繁）；只进历史 + 刷新视图 + 落盘。
+ */
+export function recordSftpTransfer(i: SftpTransferInput): void {
+  ensureLoaded()
+  const now = Date.now()
+  const startedAt = i.startedAt ?? now
+  const endedAt = i.endedAt ?? now
+  const bytes = Math.max(0, Math.round(i.bytes ?? 0))
+  const r: TransferRecord = {
+    id: `sftp-${i.direction}-${now}-${Math.random().toString(36).slice(2, 8)}`,
+    direction: i.direction,
+    name: i.name || '未命名文件',
+    bytesSent: bytes,
+    bytesTotal: Math.max(bytes, Math.round(i.bytesTotal ?? bytes)),
+    ...(i.localPath ? { localPath: i.localPath } : {}),
+    ...(i.remotePath ? { remotePath: i.remotePath } : {}),
+    ...(i.retryPaths && i.retryPaths.length > 0 ? { retryPaths: i.retryPaths } : {}),
+    ok: i.ok,
+    ...(i.ok ? {} : { error: i.error ?? '未知原因' }),
+    startedAt,
+    endedAt,
+    method: 'sftp',
+    ...(i.note ? { note: i.note } : {})
+  }
+  const sp = speedOf(r, endedAt)
+  if (sp > 0) r.speed = sp
+  history.unshift(r)
+  persist()
+  treeProvider?.refresh()
 }
 
 export function getTransferHistory(): TransferRecord[] {
@@ -292,9 +362,18 @@ export class TransferItem extends vscode.TreeItem {
     super(rec.name, vscode.TreeItemCollapsibleState.None)
     const verb = rec.direction === 'send' ? '↑' : '↓'
     const secs = rec.endedAt ? (rec.endedAt - rec.startedAt) / 1000 : 0
-    const speedTxt = rec.speed ? ` · ${fmtSpeed(rec.speed)}` : ''
+    const speedTxt = rec.speed && rec.ok ? ` · ${fmtSpeed(rec.speed)}` : ''
     const state = rec.ok === null ? '进行中' : rec.ok ? `${secs.toFixed(1)}s` : '失败'
-    this.description = `${verb} ${fmtBytes(rec.bytesSent)} · ${state}${rec.speed && rec.ok ? speedTxt : ''}`
+    const methodTxt = rec.method === 'sftp' ? ' · SFTP' : rec.method === 'rz' ? ' · rz' : rec.method === 'sz' ? ' · sz' : ''
+    this.description = `${verb} ${fmtBytes(rec.bytesSent)} · ${state}${speedTxt}${methodTxt}`
+    const channelTxt =
+      rec.method === 'sftp'
+        ? 'SFTP（直连优先：复用连接、不占终端）'
+        : rec.method === 'rz'
+          ? 'rz（ZMODEM）'
+          : rec.method === 'sz'
+            ? 'sz（ZMODEM）'
+            : 'zmodem（旧记录没写通道）'
     this.tooltip = new vscode.MarkdownString(
       [
         `**单击：不执行任何操作**（传输历史是只读记录）`,
@@ -302,15 +381,20 @@ export class TransferItem extends vscode.TreeItem {
         `**${rec.direction === 'send' ? '上传' : '下载'}：${rec.name}**`,
         '',
         `- 大小：${fmtBytes(rec.bytesSent)}${rec.bytesTotal && rec.bytesTotal !== rec.bytesSent ? ` / ${fmtBytes(rec.bytesTotal)}` : ''}`,
+        `- 通道：${channelTxt}`,
         `- 开始：${new Date(rec.startedAt).toLocaleString()}`,
         rec.endedAt ? `- 用时：${fmtDuration(rec.endedAt - rec.startedAt)}` : '- 状态：进行中',
         rec.speed ? `- 平均速率：${fmtSpeed(rec.speed)}` : '',
         rec.localPath ? `- 本地：\`${rec.localPath}\`` : '',
+        rec.remotePath ? `- 远端：\`${rec.remotePath}\`` : '',
+        rec.note ? `- 备注：${rec.note}` : '',
         rec.error ? `- 失败原因：${rec.error}` : '',
         '',
         rec.ok === false && rec.retryPaths?.length
           ? '右键可：重试这次上传 / 在文件夹中显示 / 复制路径'
-          : '右键可：在文件夹中显示 / 复制路径'
+          : rec.localPath
+            ? '右键可：在文件夹中显示 / 复制路径'
+            : '右键可：在文件夹中显示 / 复制路径（这条没有本地文件，点了会提示）'
       ]
         .filter(Boolean)
         .join('\n')

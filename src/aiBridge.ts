@@ -16,6 +16,7 @@ import { getProfiles } from './profiles'
 import { getHabits, resolvePrivilege, habitsForAI } from './core/habits'
 import { isWaitingForPassword, resolvePasswordPrompts } from './core/recognize'
 import { log } from './log'
+import { recordSftpTransfer } from './transfer'
 import { firstInputValue, isSecretPrompt } from './core/mrt'
 import { formatSelfTestTable, runSelfTest } from './core/selfTest'
 import { isRecentlyClosedSession, rememberClosedSession } from './core/closedSessions'
@@ -1020,6 +1021,60 @@ export async function pullFile(input: {
   return out.message
 }
 
+/** AI 的临时文件目录（writeTextRemote / readTextRemote 用 mkdtemp 建的，用完即删） */
+function aiTempKind(p: string | undefined): 'write' | 'read' | null {
+  if (!p) return null
+  const dir = path.basename(path.dirname(p))
+  if (dir.startsWith('bastion-write-')) return 'write'
+  if (dir.startsWith('bastion-read-')) return 'read'
+  return null
+}
+
+/**
+ * AI 侧一次 SFTP 传输落账。
+ *
+ * 为什么要在 `transferSessionOf` 里记：直连会话的 AI 传输走 SFTP（不经过终端 zmodem 事件流），
+ * 以前 `bastion_write` / `bastion_push` / `bastion_pull` / `bastion_read` **全都不进传输历史**
+ * （2026-12-22 反馈修）。临时文件（write/read 用完即删）不记 localPath、不给重试；
+ * `bastion_push` 失败且源文件还在 → 给重试菜单；`unsupported`（通道打不开）不记，让回退的 rz 去记。
+ */
+function recordAiSftp(r: {
+  direction: 'send' | 'receive'
+  localPath?: string
+  remotePath?: string
+  bytes?: number
+  ok: boolean
+  error?: string
+  skipped?: boolean
+  startedAt: number
+}): void {
+  const endedAt = Date.now()
+  const kind = aiTempKind(r.localPath)
+  const fileName = r.remotePath
+    ? path.posix.basename(r.remotePath)
+    : r.localPath
+      ? path.basename(r.localPath)
+      : '未命名文件'
+  const notes: string[] = []
+  if (kind === 'write') notes.push('AI 写入（bastion_write）：内容走传输通道写入，本机无源文件，不能重试')
+  if (kind === 'read') notes.push('AI 读取（bastion_read）：先落到临时文件再读出，已清理')
+  if (r.skipped) notes.push('远端已有同大小文件，跳过（未重传）')
+  const hideLocal = kind === 'write' || kind === 'read'
+  recordSftpTransfer({
+    direction: r.direction,
+    name: fileName,
+    ok: r.ok,
+    bytes: r.bytes,
+    ...(r.remotePath ? { remotePath: r.remotePath } : {}),
+    ...(hideLocal || !r.localPath ? {} : { localPath: r.localPath }),
+    ...(r.ok ? {} : { error: r.error ?? '未知原因' }),
+    ...(notes.length > 0 ? { note: notes.join('；') } : {}),
+    ...(r.direction === 'send' && !r.ok && r.localPath && !hideLocal ? { retryPaths: [r.localPath] } : {}),
+    startedAt: r.startedAt,
+    endedAt
+  })
+}
+
 /**
  * 把 BastionTerminal 适配成「标准传输工具」要的会话接口。
  *
@@ -1038,8 +1093,40 @@ export function transferSessionOf(term: BastionTerminal, name: string): Transfer
     szDownload: (remotePath, localDir) => term.download(remotePath, localDir),
     // SFTP：直连档案的首选通道（复用同一条已认证连接、不占 pty、可续传）
     sftpAllowed: () => term.sftpAllowed(),
-    sftpPut: (localPath, remoteDir) => term.sftpPut(localPath, remoteDir),
-    sftpGet: (remotePath, localDir) => term.sftpGet(remotePath, localDir),
+    sftpPut: async (localPath, remoteDir) => {
+      const startedAt = Date.now()
+      const r = await term.sftpPut(localPath, remoteDir)
+      // unsupported = 通道打不开 → pushPath 会回退 rz（那条路有 zmodem 事件记录），这里不记，免得一次上传两条
+      if (!r.unsupported) {
+        recordAiSftp({
+          direction: 'send',
+          localPath,
+          remotePath: r.remotePath,
+          bytes: r.bytes,
+          ok: r.ok,
+          error: r.ok ? undefined : r.message,
+          skipped: r.skipped,
+          startedAt
+        })
+      }
+      return r
+    },
+    sftpGet: async (remotePath, localDir) => {
+      const startedAt = Date.now()
+      const r = await term.sftpGet(remotePath, localDir)
+      if (!r.unsupported) {
+        recordAiSftp({
+          direction: 'receive',
+          localPath: r.localPath,
+          remotePath,
+          bytes: r.bytes,
+          ok: r.ok,
+          error: r.ok ? undefined : r.message,
+          startedAt
+        })
+      }
+      return r
+    },
     overwriteMode: () => {
       const raw = vscode.workspace.getConfiguration('bastion').get<string>('uploadOverwrite', 'skip')
       return raw === 'overwrite' || raw === 'rename' ? raw : 'skip'

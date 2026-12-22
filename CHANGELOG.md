@@ -1,3 +1,19 @@
+## 0.4.19
+
+### 修复：SFTP 传输不进传输历史（`bastion_write` / `push` / `pull` / `read` + 直连人工上传/下载）
+
+**原因**：传输历史只由 zmodem 事件驱动（`trackTransfer` 只被终端 `onZmodemEvent` 调用）。直连会话默认走 SFTP（不占终端、不经过 zmodem 事件流），于是这些传输**从来没记过**——历史里最后一条还是 11-20 走 rz 的那批。
+
+**修法**：
+- `transfer.ts` 新增 `recordSftpTransfer()`（成功/失败都记；`TransferRecord` 增加 `method: 'sftp'|'rz'|'sz'`、`remotePath`、`note`；zmodem 记录也补上 `method`）；列表描述带 `· SFTP` / `· rz` / `· sz`，tooltip 显示通道 / 远端 / 备注；
+- **AI 路径**：`transferSessionOf()` 里包一层 `sftpPut` / `sftpGet` → `bastion_write`、`bastion_push`、`bastion_pull`、`bastion_read` 全部覆盖；
+  - write/read 的临时文件**不记 localPath、不给重试**（备注说明）；push 失败且源文件还在 → 给重试；pull 记落盘路径；`unsupported`（通道打不开）不记，避免回退 rz 后一次上传两条；
+- **人工路径**：`terminal.upload()` / `download()` 的 SFTP 分支也记（上传失败带 retryPaths；下载不提供重试）；跳过同大小文件、断点续传写进备注；
+- 历史文件旧记录（没有 `method` 字段）显示不变，tooltip 标「zmodem（旧记录没写通道）」。
+
+**测试**：`transfer.test.ts` 加 2 条（`recordSftpTransfer` 入库/落盘/树节点文案；zmodem 带 method + 旧记录兼容）；新增 `sftpHistory.test.ts` 5 条（write 临时文件隐路径/不给重试、push 成功与失败重试、unsupported 不重复记、read 临时路径、pull 成功与失败）。
+真机 e2e（直连测试机，2026-12-22）：人工 upload/download + AI write/push/read/pull 共 6 条全部进历史并落盘（含 SFTP 标记、远端路径、AI 写入/读取备注、跳过同大小文件备注）。
+
 ## 0.4.18
 
 ### 性能监控补完：底栏加「网络」，阈值变红/黄真正生效（可配）
