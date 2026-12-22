@@ -228,6 +228,35 @@ function pickTarget(): { vt: vscode.Terminal; term: NonNullable<ReturnType<typeo
   return a
 }
 
+/**
+ * 用户此刻是不是正**看着**这个会话终端（而不是在看文件 / 别的编辑器 / 别的终端）。
+ *
+ * 2026-12-22 反馈：「我在看文件，底栏还显示着最后一个会话的资源占用，不合适」。
+ * VS Code 没有"焦点在哪"的直接 API（`activeTerminal` 在没有终端聚焦时仍返回上一次的终端），
+ * 所以按会话的位置区分：
+ *   - **编辑器区**（`terminalLocation` 默认 editor）：看 `tabGroups.activeTabGroup.activeTab` ——
+ *     是终端标签页 `TabInputTerminal` 才算"在会话终端里"；看文件/设置/别的编辑器 → 隐藏；
+ *     活动终端不是这个会话（比如切到普通 shell 标签页）→ 隐藏；
+ *   - **底部面板**（`terminalLocation: panel`）：面板不是编辑器标签页，API 判断不了焦点在面板还是编辑器 →
+ *     保持"活动终端是它即显示"（best effort）。
+ */
+export function isUserViewingSession(vt: vscode.Terminal): boolean {
+  const activeVt = vscode.window.activeTerminal
+  if (!activeVt || activeVt !== vt) return false
+  const tg = (vscode.window as unknown as {
+    tabGroups?: {
+      activeTabGroup?: { activeTab?: { input?: unknown } }
+    }
+  }).tabGroups
+  if (!tg) return true // 老版本 VS Code / 测试桩：没有 Tab API → 退回旧行为
+  if (vscode.workspace.getConfiguration('bastion').get<string>('terminalLocation', 'editor') === 'panel') return true
+  const tab = tg.activeTabGroup?.activeTab
+  if (!tab) return false
+  const Ctor = (vscode as unknown as { TabInputTerminal?: new (...a: unknown[]) => unknown }).TabInputTerminal
+  if (!Ctor) return true
+  return tab.input instanceof Ctor
+}
+
 function syncTarget(term: NonNullable<ReturnType<typeof activeSession>>['term'], vt: vscode.Terminal): void {
   if (targetConn !== term.conn) {
     targetConn = term.conn
@@ -264,6 +293,12 @@ async function tick(): Promise<void> {
   }
   const { vt, term } = a
   syncTarget(term, vt)
+  // 不在看这个会话终端（看文件 / 别的编辑器 / 别的终端）→ 只隐藏底栏，不采样。
+  // 历史与上次快照留着：切回会话标签页时能接着画折线；隔太久（>30s）CPU 会自动重新等一次差值。
+  if (!isUserViewingSession(vt)) {
+    clearSlotsOnly()
+    return
+  }
   if (!flags().show) {
     clearSlotsOnly()
     return
@@ -332,8 +367,52 @@ function startTimer(): void {
   timer.unref?.()
 }
 
+/** 配置变了立即按当前状态重画（不采样）：不在看会话终端 / 关了 / 没数据 → 清掉 */
+function redrawNow(): void {
+  if (!enabled()) {
+    clearSlotsOnly()
+    return
+  }
+  const cur = pickTarget()
+  if (!cur || !isUserViewingSession(cur.vt)) {
+    clearSlotsOnly()
+    return
+  }
+  if (paused) renderPaused()
+  else if (metrics) render(metrics)
+  else clearSlotsOnly()
+}
+
 /** 启动监控（扩展激活时调用）；返回的 Disposable 负责停定时器与清槽位 */
 export function initMonitor(): vscode.Disposable {
+  const kick = (): void => {
+    void tick()
+  }
+  const extras: vscode.Disposable[] = []
+  // 切标签页 / 切终端 / 切编辑器时立刻重算一次"是不是在看会话终端"，不用等下一个 tick
+  const tg = (vscode.window as unknown as {
+    tabGroups?: {
+      onDidChangeTabs?: (cb: () => unknown) => vscode.Disposable
+      onDidChangeTabGroups?: (cb: () => unknown) => vscode.Disposable
+    }
+  }).tabGroups
+  try {
+    if (tg?.onDidChangeTabs) extras.push(tg.onDidChangeTabs(kick))
+    if (tg?.onDidChangeTabGroups) extras.push(tg.onDidChangeTabGroups(kick))
+  } catch {
+    /* 老版本没有 Tab API 就算了 */
+  }
+  const win = vscode.window as unknown as {
+    onDidChangeActiveTerminal?: (cb: (t: unknown) => unknown) => vscode.Disposable
+    onDidChangeActiveTextEditor?: (cb: (e: unknown) => unknown) => vscode.Disposable
+  }
+  try {
+    if (typeof win.onDidChangeActiveTerminal === 'function') extras.push(win.onDidChangeActiveTerminal(kick))
+    if (typeof win.onDidChangeActiveTextEditor === 'function') extras.push(win.onDidChangeActiveTextEditor(kick))
+  } catch {
+    /* ignore */
+  }
+
   const cfgSub = vscode.workspace.onDidChangeConfiguration((e) => {
     if (e.affectsConfiguration('bastion.monitor.enabled') || e.affectsConfiguration('bastion.monitor.interval')) {
       if (!enabled()) {
@@ -347,19 +426,11 @@ export function initMonitor(): vscode.Disposable {
     }
     if (e.affectsConfiguration('bastion.monitor')) {
       // 只改了阈值（黄/红）→ 立刻按新阈值重画，不用等下一次采样
-      if (paused) renderPaused()
-      else if (metrics && pickTarget()) render(metrics)
-      else clearSlotsOnly()
+      redrawNow()
       return
     }
     if (e.affectsConfiguration('bastion.statusBarItems')) {
-      if (!enabled()) {
-        clearSlotsOnly()
-        return
-      }
-      if (paused) renderPaused()
-      else if (metrics && pickTarget()) render(metrics)
-      else clearSlotsOnly()
+      redrawNow()
     }
   })
   startTimer()
@@ -368,6 +439,13 @@ export function initMonitor(): vscode.Disposable {
       stopTimer()
       clearMonitor()
       cfgSub.dispose()
+      for (const d of extras) {
+        try {
+          d.dispose()
+        } catch {
+          /* ignore */
+        }
+      }
     }
   }
 }
@@ -383,6 +461,13 @@ interface DetailItem extends vscode.QuickPickItem {
 export async function monitorDetails(): Promise<void> {
   const a = pickTarget()
   const items: DetailItem[] = []
+  if (a && !isUserViewingSession(a.vt)) {
+    items.push({
+      label: '$(info) 当前不在会话终端界面（底栏已隐藏）',
+      description: '看文件 / 别的编辑器时自动隐藏，切回 BastionShell 终端标签页后自动显示',
+      detail: '下面仍是最近一次采样的数据'
+    })
+  }
   if (a) {
     if (paused) items.push({ label: '$(play) 继续监控', action: 'resume' })
     else items.push({ label: '$(debug-pause) 暂停监控', action: 'pause' })

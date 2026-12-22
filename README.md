@@ -183,6 +183,10 @@ bastionshell run xzt --exec "systemctl status nginx"
 
 > 为什么是文本折线：VS Code 状态栏只能放「文字 + codicon」，放不了图片/SVG（我们查过本机 codicon：`pulse`/`server`/`graph` 有，`bar-chart`/`speedometer`/`line-chart` 没有），所以用 8 级方块字符画折线；详情放 tooltip + QuickPick，不另开 webview。
 
+- **只在"你正看着这个会话终端"时显示**（2026-12-22 反馈：看文件时底下还挂着最后一个会话的资源占用）：
+  - 编辑器区模式（`bastion.terminalLocation` 默认 `editor`）：看 `tabGroups.activeTabGroup.activeTab` —— 当前标签页是**终端标签**才显示；看文件 / 设置 / 别的编辑器 / 别的终端（普通 shell）→ **自动隐藏并停止采样**；切回会话终端标签页立刻恢复（折线历史保留；隔超过 30 秒时 CPU 会重新等一次差值）；
+  - 底部面板模式（`terminalLocation: panel`）：面板不是编辑器标签页，VS Code 没给"焦点在面板还是编辑器"的 API → 保持"活动终端是它就显示"（best effort）；
+  - 切标签页/切终端/切编辑器时立即重算（监听 Tab / 终端 / 编辑器变化事件），不用等下一个 2 秒 tick；命令面板里点「性能监控详情」若当前不在终端界面，会先提示"底栏已隐藏"。
 - **只对直连会话生效**（堡垒机会话的 exec 落在堡垒机上，不是菜单选的目标机）；**目标须是 Linux**（读 `/proc`；macOS/BSD/Windows 不显示）；会话没连上/断了不显示；
 - **不碰终端**：采样走同一条已认证连接上的**独立 exec 通道**（非交互、不占 PTY、不用哨兵），不会打断你或 AI 正在跑的命令；跑的是固定只读命令（`cat /proc/*` + `df -Pk /`），不需要 root；
 - 采样间隔 `bastion.monitor.interval`（默认 2000ms，1000–10000）；总开关 `bastion.monitor.enabled`（默认 true）；底栏这三格可在 `bastion.statusBarItems` 里去掉 `monitor` 隐藏；

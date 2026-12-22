@@ -200,6 +200,10 @@ export function resetStatusBarItems(): void {
 }
 
 const fakeVscode = {
+  // 终端标签页类型（VS Code 1.72+）：性能监控用它判断"当前标签页是不是终端"
+  TabInputTerminal: class TabInputTerminal {
+    constructor() {}
+  },
   StatusBarAlignment: { Left: 1, Right: 2 },
   TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
   ProgressLocation: { SourceControl: 1, Window: 10, Notification: 15 },
