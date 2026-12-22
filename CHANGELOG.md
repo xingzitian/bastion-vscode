@@ -1,3 +1,20 @@
+## 0.4.16
+
+### 新增：从 `~/.ssh/config` 导入连接档案（只读、单向）
+
+客户习惯用 `~/.ssh/config`，不用再一个个手录：档案视图标题栏按钮 / 命令 **「BastionShell: 从 ~/.ssh/config 导入档案…」**。
+
+- **只读单向**：只读 config → 写 `profiles.jsonc`；不写回 `~/.ssh/config`、不复制私钥、不落密码；不自动连接；
+- **先预览再写**：多选列表（别名 → user@host:port · 认证方式）；**同名档案默认不勾**，勾了同名的再问「覆盖同名 / 跳过同名」；其它档案一个不动；重复运行 = 已有跳过、新增追加；
+- 解析对齐 OpenSSH：**按文件顺序、先到先得**（`Host *` 放末尾才是兜底）、`Host a b` → 档案 a + 别名 b、`Include` 就地展开（相对目录/通配/防环）、`Match` 跳过提示、通配 Host 块只供默认值；
+- 认证兜底对齐 OpenSSH：`IdentityFile`（`~`/`%d`/`%h`/`%r` 展开；多个只取第一个存在的）→ 默认密钥 `id_ed25519`/`id_ecdsa`/`id_rsa` → 系统 agent → 密码；`IdentitiesOnly` 语义天然一致；
+- **`ProxyJump` / `ProxyCommand` 的主机默认跳过并在结果里列出**（暂不支持跳板链；导成直连可能连不上/绕过必需跳板）；`LocalForward`/`DynamicForward` 只提示不导；`StrictHostKeyChecking`/`UserKnownHostsFile` 不跟随（固定 `~/.ssh/known_hosts`，客户已有信任记录直接复用）；
+- 别名与已有档案（名字/别名）冲突时丢掉该别名并提示，不制造歧义；
+- 设置 `bastion.sshConfigPath` 可指定别的 config 文件；文件不存在时让你选文件。
+
+**测试**：新增 11 条解析/合并用例（基本映射、先到先得、通配、Include 就地展开、IdentityFile 多/缺、代理兜底、Proxy* 跳过与 none、Match、多别名+CRLF/BOM/引号/Key=Value/行尾注释、转发/主机指纹提示、merge 覆盖与别名冲突）+ 6 条命令级用例（首次导入、默认不勾同名、覆盖、跳过、取消、文件不存在）。
+真机：用 `ssh -G` 对照验证了 `Host *` 先到先得、`HostName=`、行尾 `#` 注释、引号值、相对 Include 目录的语义（2026-12-22）。
+
 ## 0.4.15
 
 ### 多窗口：AI 端点（MCP 固定端口）的主导权看得见、可切换、能自动接管

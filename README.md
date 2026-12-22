@@ -542,6 +542,32 @@ See "systemctl status myapp.service" and "journalctl -xe" for details.
 
 > 以前直连也走堡垒机菜单那套，于是白等一个永远不出现的选机菜单、还把档案里的 host 当成目标机 IP 打进已经进去的 shell；更糟的是 `hosts` 为空时整个任务**静默什么都不做**（报告显示 0/0）。现在 `hosts` 为空会直接报错说明原因。
 
+## 从 `~/.ssh/config` 导入档案
+
+客户习惯用 `~/.ssh/config` 的，不用再一个个手录：档案视图标题栏的导入按钮，或命令 **「BastionShell: 从 ~/.ssh/config 导入档案…」**。
+
+- **只读、单向**：只读 config、写入 `profiles.jsonc`；**绝不写回** `~/.ssh/config`，不复制私钥、不落密码；
+- **先预览再写**：多选列表，每行 `别名 → user@host:port · 私钥/agent/密码`；
+- **同名档案默认不勾**：勾了同名的会再问一次「覆盖同名 / 跳过同名」；其它已有档案一个不动；重复运行 = 已有跳过、新增追加；
+- 默认读 `~/.ssh/config`（设置 `bastion.sshConfigPath` 可改；文件不存在会让你选文件）。
+
+能导什么（对齐 OpenSSH 语义：**按文件顺序、先到先得**，`Host *` 放末尾才是兜底，`Include` 就地展开）：
+
+| `.ssh/config` | 导入结果 |
+|---|---|
+`Host a b` | 档案名 `a`，`b` 进 `aliases`（同一行里的字面量别名） |
+`HostName` / `User` / `Port` | `host` / `username` / `port`（没写：HostName=别名、User=当前系统用户、Port=22） |
+`IdentityFile` | `authMethod: key` + `privateKeyPath`（`~`、`%d`、`%h`、`%r` 展开；多个只取第一个存在的） |
+`IdentitiesOnly` | 无需字段：给了私钥路径就只试那把，语义一致 |
+没写 `IdentityFile` | 对齐 OpenSSH：默认密钥 `id_ed25519` → `id_ecdsa` → `id_rsa` → 系统 agent → 密码（连接时输入） |
+`Include` | 递归展开（相对路径按当前 config 所在目录、通配、防环、最多 8 层） |
+**`ProxyJump` / `ProxyCommand`** | **跳过并在结果里列出**（我们暂不支持跳板链，导成直连可能连不上/绕过必需跳板） |
+`Match` | 跳过并提示（不支持） |
+`LocalForward` / `DynamicForward` | 只提示、不导（要用请手动加转发规则） |
+`StrictHostKeyChecking` / `UserKnownHostsFile` | 不跟随；固定用 `~/.ssh/known_hosts`（我们支持 `\|1\|` 哈希与 `[host]:port`，客户 ssh 连过的机器信任记录直接复用） |
+
+> 通配 Host 块（`Host prod-*`）只贡献默认值，不会生成档案；同一个别名在多个 Host 块出现时按第一次出现的导入并提示。
+
 ## 用系统 SSH agent（1Password / OpenSSH / Pageant）
 
 如果你把私钥放在 **1Password**（或 Windows OpenSSH agent、PuTTY 的 Pageant）里，**不用把私钥导出来**：
@@ -1148,6 +1174,7 @@ AI 遇到需要人来的地方           →  你直接在终端里操作  →  
 - `bastion.tailLines`：「发送最近输出」带多少行，默认 80。
 - `bastion.sessionNumber`：终端名前加会话号（`#1`、`#2`…），默认 `true`。
 - `bastion.uploadOverwrite`：上传遇到远端同名文件怎么办，`skip`（默认）/ `overwrite` / `rename`。
+- `bastion.sshConfigPath`：「从 ~/.ssh/config 导入档案」读哪个文件，默认 `~/.ssh/config`（只读）。
 - `bastion.deployTerminalPolicy`：部署结束后会话终端的处理，默认 `closeSuccess`。
 - `bastion.mcpEnabled`：把会话工具通过 **MCP** 暴露给 AI，默认 `true`（装完即自动注册给 VS Code；关掉则端点不启动）。
 - `bastion.mcpPort`：MCP 端点监听的本地端口，默认 `39311`（只在 `127.0.0.1` 上监听；被占用会自动退到随机端口）。
