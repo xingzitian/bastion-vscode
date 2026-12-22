@@ -1254,7 +1254,7 @@
     "watch": "tsc -watch -p ./",
     "test": "tsc -p ./ && npm run check && node --test \"out/test/*.test.js\"",
     "test:only": "node --test \"out/test/*.test.js\"",
-    "package": "tsc -p ./ && npx --yes @vscode/vsce package --allow-missing-repository",
+    "package": "node -e \"require('fs').rmSync('out',{recursive:true,force:true})\" && tsc -p ./ && npx --yes @vscode/vsce package --allow-missing-repository",
     "check:core": "node scripts/check-core.mjs && tsc -p tsconfig.core.json",
     "check:load": "node scripts/check-load.mjs",
     "check:requires": "node scripts/check-requires.mjs",

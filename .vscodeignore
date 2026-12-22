@@ -13,6 +13,8 @@ node_modules/**/test/**
 node_modules/**/examples/**
 node_modules/**/*.md
 RELEASE-*.md
+# 本地 e2e/调试写出来的下载残留（仓库里 gitignore 的 downloads/），别打进 vsix
+downloads/**
 
 # native/ 里要进扩展包的：构建好的 bastion-auth（有就带上），以及 **Swift 源码**
 # （没带二进制时，首次使用会用它现场编译，见 core/systemAuth.ts ensureMacHelper）。构建脚本与说明不必带。
