@@ -15,6 +15,15 @@
 
 **测试**：新增 `monitorView.test.ts` 4 条（活动终端不是会话→隐藏；编辑器区：终端标签→显示、看文件→隐藏、无标签页→隐藏；面板模式→活动终端即显示；无 Tab API 老版本→旧行为）；测试桩补 `TabInputTerminal`。
 
+### 修 CI 一直红（仅测试代码，产品行为不变）+ 清掉仓库根 6 个旧发布稿
+
+- **CI 从 12-02 起一直红的根因（两个，一次说清）**：
+  1. 12-02 的 `c51fed3` 在 `systemAuth.test.ts` 里断言了 `USERNAME` 环境变量（Windows 才有）→ Linux 必挂；`0.4.3` 已改成注入环境变量，这条已修；
+  2. 同一天 `0599238`（mac helper）又加了一条 `findSwiftc({ PATH: '' }) === null` —— 但 `findSwiftc` 在 PATH 查不到时会**回退查固定路径** `/usr/bin/swiftc`、`/usr/local/bin/swiftc`，而 **GitHub `ubuntu-latest` 镜像预装了 Swift（`/usr/local/bin/swiftc` 软链）** → 在 runner 上必挂。本地 WSL 没装 Swift → 一直绿，所以上一次“修 CI”漏了它，CI 从 `#129` 到 `#156` 一直红；
+  - **修法**：`findSwiftc(env, { fixedPaths?, exists? })` 把固定路径与存在性判断做成可注入（和 `pickAgent` 同一个模式；不传 = 原行为）；测试注入 `{ fixedPaths: [], exists: () => false }` 验证“都没有 → null”，另补两条：固定路径命中（模拟 runner 环境）、默认固定路径没被改坏。
+  - 验证：本地 WSL + Node 22 干净克隆 / 全新 HOME 跑 `npm test` 全绿；推送后由 GitHub Actions 验证。
+- **清掉仓库根 6 个 `RELEASE-*.md`**（0.3.11 / 0.3.12 / 0.3.13 / 0.3.15 / 0.3.16 / 0.3.17）：那是 0.3.x 发版时给 GitHub Release 正文用的旧稿；对应 Release 都已发布，0.3.19 起 Release 正文早已自动生成；`.github/workflows/ci.yml` 的 release job 找不到 `RELEASE-<版本>.md` 会自动回退「附注 tag → 自动生成」，不受影响。`.vscodeignore` 里 `RELEASE-*.md` 保留（以后想写发布稿再放根目录也不会进 vsix）。
+
 ## 0.4.19
 
 ### 修复：SFTP 传输不进传输历史（`bastion_write` / `push` / `pull` / `read` + 直连人工上传/下载）
@@ -357,6 +366,8 @@ CLI 侧同样生效：`engine/connect` 在「密钥认证但没写私钥路径�
    端口改到 20000–31000，两个平台都不在临时端口区。
 
 验证方式：在干净的 Linux 副本里按 CI 步骤跑过 `npm ci` → `npm test` → `vsce package`，全过。
+
+> ⚠️ **2026-12-22 更正**：这次只修掉了第 1 处（`USERNAME`），第 2 处当时没定位到 —— runner 预装 Swift 导致 `findSwiftc({ PATH: '' })` 断言挂，CI 实际从 `#129` 起一直红；根因与修法见 [0.4.20](#0420)。
 
 ### 没做：`run: true`
 

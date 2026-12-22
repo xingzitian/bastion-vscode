@@ -202,8 +202,28 @@ test('firstExisting：挑第一个存在的，都没有返回 null', async () =>
 
 test('这个平台找不到 swiftc：明确报"装 Xcode 命令行工具"，而不是崩', async () => {
   const { sys } = await mods()
-  if (process.platform === 'darwin') return // 有 Mac 时另测
-  assert.equal(sys.findSwiftc({ PATH: '' }), null)
+  // ⚠️ 不能只传 `{ PATH: '' }` 就断言 null：函数还会回退查 /usr/bin/swiftc、/usr/local/bin/swiftc，
+  //    而 GitHub 的 ubuntu-latest 镜像**预装了 Swift**（/usr/local/bin/swiftc 软链）→ runner 上必挂
+  //    （2026-12-22 定位：这是 CI 从 12-02 起一直红的第二个原因；本地 WSL 没装 Swift，所以一直没复现）。
+  //    把固定路径与存在性判断注入，只验证"PATH 和固定路径都没有 → null"这段逻辑本身。
+  assert.equal(sys.findSwiftc({ PATH: '' }, { fixedPaths: [], exists: () => false }), null)
+})
+
+test('PATH 里没有、固定路径里有 swiftc：回退到固定路径（GitHub runner 就是这种环境）', async () => {
+  const { sys } = await mods()
+  assert.equal(
+    sys.findSwiftc(
+      { PATH: '' },
+      { fixedPaths: ['/usr/bin/swiftc', '/usr/local/bin/swiftc'], exists: (p) => p === '/usr/local/bin/swiftc' }
+    ),
+    '/usr/local/bin/swiftc'
+  )
+})
+
+test('默认固定路径仍是 /usr/bin/swiftc、/usr/local/bin/swiftc（别被注入改坏）', async () => {
+  const { sys } = await mods()
+  assert.equal(sys.findSwiftc({ PATH: '' }, { exists: (p) => p === '/usr/local/bin/swiftc' }), '/usr/local/bin/swiftc')
+  assert.equal(sys.findSwiftc({ PATH: '' }, { exists: (p) => p === '/usr/bin/swiftc' }), '/usr/bin/swiftc')
 })
 
 test('没有源码也没有二进制：给出可读原因（回落到本地 PIN 的入口）', async () => {

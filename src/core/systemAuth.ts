@@ -150,17 +150,30 @@ export function firstExisting(candidates: string[], exists: (p: string) => boole
   return null
 }
 
+/** findSwiftc 的可注入项（测试用：别让"这台机器装没装 Swift"决定测试结果） */
+export interface SwiftcProbeOptions {
+  /** PATH 找不到时兜底查的固定路径；默认 Xcode 命令行工具的常见位置 */
+  fixedPaths?: string[]
+  /** 路径存在性判断；默认 fs.existsSync */
+  exists?: (p: string) => boolean
+}
+
 /** 找 swiftc：PATH 里没有就试 Xcode 命令行工具的固定位置 */
-export function findSwiftc(env: NodeJS.ProcessEnv = process.env): string | null {
+export function findSwiftc(env: NodeJS.ProcessEnv = process.env, opts: SwiftcProbeOptions = {}): string | null {
   try {
     const r = spawnSync('swiftc', ['--version'], { env, timeout: 8000, windowsHide: true })
     if (r.status === 0) return 'swiftc'
   } catch {
     /* 继续找绝对路径 */
   }
-  for (const p of ['/usr/bin/swiftc', '/usr/local/bin/swiftc']) {
+  // ⚠️ 固定路径 / 存在性判断可注入：GitHub 的 ubuntu-latest 镜像预装了 Swift
+  //    （/usr/local/bin/swiftc 软链），只靠 `{ PATH: '' }` 断言"找不到 swiftc"会在 runner 上必挂
+  //    （2026-12-22 定位：这就是 CI 从 12-02 起一直红的第二个原因）。产品默认行为不变，仍查下面两条。
+  const fixedPaths = opts.fixedPaths ?? ['/usr/bin/swiftc', '/usr/local/bin/swiftc']
+  const exists = opts.exists ?? fs.existsSync
+  for (const p of fixedPaths) {
     try {
-      if (fs.existsSync(p)) return p
+      if (exists(p)) return p
     } catch {
       /* ignore */
     }
