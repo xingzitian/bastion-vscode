@@ -11,7 +11,7 @@
 [![VS Code](https://img.shields.io/badge/VS%20Code-%5E1.101.0-007ACC?logo=visualstudiocode&logoColor=white)](https://code.visualstudio.com/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![ssh2](https://img.shields.io/badge/SSH-ssh2-4B5563)](https://github.com/mscdex/ssh2)
-[![ZMODEM](https://img.shields.io/badge/%E4%BC%A0%E8%BE%93-rz%2Fsz%20(ZMODEM)-4B5563)](#传输进度与历史)
+[![传输](https://img.shields.io/badge/%E4%BC%A0%E8%BE%93-SFTP%20%2F%20rz%2Fsz-4B5563)](#传输进度与历史)
 [![菜单识别](https://img.shields.io/badge/%E5%A0%A1%E5%9E%92%E6%9C%BA%E8%8F%9C%E5%8D%95-%E6%AD%A3%E5%88%99%E5%8F%AF%E9%85%8D%E7%BD%AE-4B5563)](#堡垒机菜单识别)
 
 > 仓库：<https://github.com/xingzitian/bastion-vscode> ·
@@ -21,7 +21,7 @@
 > ⚠️ **同一个产品有两个外壳。** 桌面版（Wails 原生窗口，
 > <https://github.com/xingzitian/bastion-shell>）现在是「Go 壳 + 同一份内核」：
 > 窗口里的终端 / MCP / 上传 / 转发都由内置的 CLI 宿主（本仓库的 `src/cli` + `src/core`）提供，
-> 所以两边的 **MCP 工具是同一份实现（13 个）**、**共享文件是同一份**
+> 所以两边的 **MCP 工具是同一份实现（15 个）**、**共享文件是同一份**
 > （`~/.bastionshell/*.jsonc`、`credentials.json`，`vault-lock.json`）。
 > 差别只在**交互形态**：本扩展用 VS Code 内置终端与视图，桌面版用 WebView2 窗口；
 > 部署报告 / rsync 同步 / 端口转发面板这些**只有扩展有**。
@@ -30,16 +30,15 @@
 
 站在 VS Code 的肩膀上的堡垒机终端：**一次 MFA 认证 + 连接复用**，之后多开会话、批量部署、文件上传都免二次认证。
 
-> **0.4.0 要点**：新增**凭据管理**与「**查看密码前先验本人**」（Windows Hello → 系统密码对话框 → 本地 PIN；
-> macOS Touch ID / 登录密码）；修复「清密码无效」「改名后密码变孤儿」「MFA 倒计时关终端不消、状态栏抖动」；
-> **删除** Copilot 直连的语言模型工具（改走 MCP，13 个工具与行为完全不变）。详见 [CHANGELOG](CHANGELOG.md)。
+> **近期要点（0.4.13–0.4.20）**：经**本地代理**连接（SOCKS5 / HTTP，按档案配置、`direct` 强制直连）；从 **`~/.ssh/config` 导入**档案（只读单向、预览多选）；**底栏性能监控**（直连 Linux：CPU 文本折线 / 内存 / 网络速率，看文件时自动隐藏）；**多窗口 AI 端点主导与切换**（底栏看得见、点一下切、主导窗口关掉自动接管）；**SFTP 传输也进传输历史**（含 `bastion_write` 等 AI 工具与直连人工上传/下载）。
+> 更早的 **0.4.0 要点**：**凭据管理**与「**查看密码前先验本人**」（Windows Hello → 系统密码对话框 → 本地 PIN；macOS Touch ID / 登录密码）；删除 Copilot 直连的语言模型工具（改走 MCP，现 15 个工具）。详见 [CHANGELOG](CHANGELOG.md)。
 
 
 ## 装 & 用（三步）
 
-1. 装：扩展商店搜 **BastionShell SSH**，或 `code --install-extension bastion-vscode-0.4.0.vsix`
+1. 装：扩展商店搜 **BastionShell SSH**，或 `code --install-extension bastion-vscode-<版本>.vsix`
 2. 连：命令面板 → **`BastionShell: 连接`**（输密码 + 动态码；堡垒机则过菜单选目标机）
-3. 用：终端里照常敲命令；要传文件就 `rz`/`sz`；要部署就用「部署任务」；要让 AI 干活就跑一次
+3. 用：终端里照常敲命令；要传文件就右键上传 / 拖拽 / `rz`·`sz`（直连默认走 SFTP）；要部署就用「部署任务」；要让 AI 干活就跑一次
    `BastionShell: 让外部 AI 连上（MCP 端点 / 一键复制配置）`
 
 **本 README 怎么读**（按你现在的角色挑一列）：
@@ -58,7 +57,7 @@
 ```bash
 # 装成全局命令（一次性；要求 Node ≥ 22）
 npm install && npm run compile && npm pack     # 产出 bastion-vscode-<版本>.tgz，约 0.4 MB
-npm install -g ./bastion-vscode-0.4.0.tgz      # 之后直接用 `bastionshell`
+npm install -g ./bastion-vscode-<版本>.tgz      # 之后直接用 `bastionshell`
 
 # （不想装全局：在仓库里用 node out/cli/main.js 效果一样）
 
@@ -89,7 +88,10 @@ bastionshell run xzt --exec "systemctl status nginx"
 
 - **连接复用**：一条堡垒机连接认证一次（密码 + MFA），后续开 N 个 shell 会话直接复用，不再输 MFA。
 - **MFA 在终端内输入**：请求 MFA 时在终端里直接敲动态码（带倒计时），不弹窗。
-- **rz/sz 文件传输**：ZMODEM（zmodem.js）上传/下载，适配 lrzsz。**实时进度条**（速率 + 剩余时间），覆盖方式可配置，传完自动记进「传输历史」。
+- **rz/sz 文件传输**：ZMODEM（zmodem.js）上传/下载，适配 lrzsz。**实时进度条**（速率 + 剩余时间），覆盖方式可配置，传完自动记进「传输历史」。直连档案默认走 **SFTP**（不占终端、可续传）；`bastion_write` / `bastion_push` 等 AI 传输与人工 SFTP 传输入口也都会进「传输历史」。
+- **本地代理**：直连国外机器慢时，让 SSH 的 TCP 先走本地 SOCKS5 / HTTP 代理（按档案配置、`direct` 强制直连；见「经本地代理连接」）。
+- **从 `~/.ssh/config` 导入档案**：只读单向、预览多选、同名默认跳过；`ProxyJump` / `ProxyCommand` 主机跳过并列出（见「从 `~/.ssh/config` 导入档案」）。
+- **底栏性能监控**：直连 Linux 的 CPU 折线（文本方块字符）、内存、网络速率；悬停/点击看每核 / 负载 / 磁盘；看文件时自动隐藏（见「性能监控（底栏）」）。
 - **部署任务**：文件式任务（JSON），批量连接目标机器 → 前置命令 → 上传 → 脚本。带**逐台进度**和**结果报告**。
 - **快捷命令**、**端口转发**、**批量连接**。
 - **只读模式**：一键把会话切成「只看不敲」，生产环境防手滑。
@@ -100,7 +102,7 @@ bastionshell run xzt --exec "systemctl status nginx"
 - **查看密码先验本人**：Windows 先弹 Windows Hello（PIN / 指纹 / 人脸），没配 Hello 就弹 **Windows 密码对话框**
   （「Windows 安全中心」，输系统密码）；两者都不可用才用**本地 PIN**（只存哈希）。看"有没有"不需要，**看明文或改密码才要**。
 - **选中内容一键发给 AI**：终端里选中文字后按键直接送进 AI 聊天，和编辑器里选代码发给 AI 一个手感。
-- **AI 桥接**：一条 **MCP 服务**（13 个工具）把"你已经认证好的会话"交给 AI —— Copilot / Cursor / Claude Code 等通用。
+- **AI 桥接**：一条 **MCP 服务**（15 个工具）把"你已经认证好的会话"交给 AI —— Copilot / Cursor / Claude Code 等通用。
 
 ## 凭据管理（密码 / 私钥口令）
 
@@ -162,6 +164,8 @@ bastionshell run xzt --exec "systemctl status nginx"
 | `$(broadcast) 广播 2 台` | **开着广播才出现**：当前广播给几个会话。**悬停**列出是哪几台 | **重新选择 / 全部取消即关闭** |
 | `$(cloud-upload) 同名:跳过` | **常驻**（有会话时）：上传覆盖方式 | **切换 跳过 / 覆盖 / 改名** |
 | `$(radio-tower) 转发 2 条` | 有隧道在跑。**悬停**列出每条隧道的端口映射 | **打开端口转发视图**（不是停止！） |
+| `$(pulse) CPU 12% ▁▂▃▄▅▆▇▆▅▄` · `$(server) 内存 61% 3.1G/7.8G` · `$(cloud) ↓ 1.2 MB/s ↑ 34 KB/s` | **性能监控**（只对直连 Linux；仅当正看着该会话终端时显示；超阈值整格变黄/红） | 打开性能监控详情（每核 / 负载 / 磁盘 / 暂停 / 采样间隔） |
+| `$(radio-tower) AI: 本窗口` / `AI: 另一个窗口` | **AI 端点主导**（多窗口时）：外部 AI（DSH 等）现在连的是哪个窗口 | 把 AI 切到本窗口（`bastion.claimAiEndpoint`） |
 | `$(cloud-upload) ↑ 文件 43% · 1.2 MB/s · 剩 3s` | 传输进行中 | 打开传输历史 |
 | `$(sync~spin) 部署 3/8` | 部署 / 批量连接进行中 | — |
 | `$(key) MFA 剩余 23s ●●●●●●○○` | 正在等 MFA 输入（圆点是剩余时间，只减不增；钥匙不会移动） | — |
@@ -170,7 +174,7 @@ bastionshell run xzt --exec "systemctl status nginx"
 
 ### 性能监控（底栏）
 
-对**直连 Linux 会话**，底栏多两格（默认开）：
+对**直连 Linux 会话**，底栏多三格（默认开）：
 
 - `$(pulse) CPU 12% ▁▂▃▄▅▆▇▆▅▄` —— **一条文本折线**（8 级方块 `▁▂▃▄▅▆▇█`，最近 10 次采样；前面不足用 `·` 占位）；
 - `$(server) 内存 61% 3.1G/7.8G`；
@@ -216,7 +220,7 @@ bastionshell run xzt --exec "systemctl status nginx"
 
 ## 侧边栏视图
 
-左侧活动栏点终端图标，容器里有五个分区。**每个视图的条目都遵循同一套三层约定**，不用猜「点一下会发生什么」：
+左侧活动栏点终端图标，容器里有六个分区。**每个视图的条目都遵循同一套三层约定**，不用猜「点一下会发生什么」：
 
 | 视图 | 单击（= 主操作） | 行内按钮 | 右键菜单 |
 |---|---|---|---|
@@ -225,10 +229,11 @@ bastionshell run xzt --exec "systemctl status nginx"
 | 快捷命令 | **发送到当前会话** | ▶ 发送 | 发送 / 编辑命令 / 删除命令 |
 | 端口转发 | **启动 / 停止切换** | ▶ 启动 · ■ 停止 | 启动·停止 / 编辑规则 / 删除规则 |
 | 传输历史 | *（不执行，只读记录）* | ↻ 重试（失败时） | 重试 / 在文件夹中显示 / 复制本地路径 |
+| AI 访问 | 展开 AI 客户端 / 令牌 / 会话绑定（见「🖥 一个 AI 同时管多条会话」） | — | 解绑 / 聚焦会话 |
 
 约定说明：
 
-- **右键菜单固定三组**：`主操作` → `编辑/操作` → `删除`，顺序在每个视图里都一致。行内按钮只放主操作。
+- **右键菜单固定三组**：`主操作` → `编辑/操作` → `删除`，顺序在每个视图里都一致。行内按钮只放主操作。（`AI 访问` 是只读概览，只带解绑 / 聚焦；`传输历史` 的单击刻意不执行动作。）
 - **每个条目的 tooltip 第一行都写明「单击：…」**，悬停即可确认，不用试探。
 - **部署任务的单击刻意是「打开文件」而不是「运行」**：跑一次部署会改远端，不该由一次误点触发。
   要运行就点行内 ▶ 或右键首项 —— 这两种入口都是明确的动作。其余视图的单击是动作，因为那是它们唯一的用途。
@@ -739,6 +744,7 @@ ID | 名称                      | 地址          | 平台    | 组织     | �
 | `bastion.menuHints.hostPrompt` | 主菜单（输目标机）**强特征**：菜单正文 | 实测的 `进行搜索`、`输入…IP/主机名/资产`、`选择…资产`、英文 `input/select…host/ip/asset` |
 | `bastion.menuHints.hostPromptLoose` | 主菜单的**弱特征**：只有提示符 | `Opt>`（实测环境会重复打印成 `Opt> Opt>`）、`[Host]>`（新加坡那台） |
 | `bastion.menuHints.userPrompt` | 二级菜单（选用户） | 实测的 `输入资产[...]的账号ID`、`ID>`、表头 `名称…用户名`、`请选择…用户/账号` |
+| `bastion.menuHints.assetPrompt` | **资产列表**（一个 IP 匹配多条资产，要输资产 ID） | 实测的 `资产ID直接登录`、`输入资产ID`、`总数量：N`；另按表结构（ID/名称/地址列且无用户名列）识别 |
 | `bastion.menuHints.shellPrompt` | 已落到目标机 | `user@host:~$`、`[root@host ~]#`、`bash-4.2$`、单独一行的 `$`/`#` |
 
 > **强特征 vs 弱特征为什么分开**：裸提示符 `Opt>` 只用于「第一次等主菜单」；
@@ -855,6 +861,10 @@ ID | 名称                      | 地址          | 平台    | 组织     | �
 | `bastion.openQuickCommandsFile` | 打开快捷命令配置文件 |
 | `bastion.stopAllForwards` | 停止全部端口转发 |
 | `bastion.showTransferHistory` / `retryTransfer` / `clearTransferHistory` | 传输历史：打开 / 重试失败上传 / 清空 |
+| `bastion.importSshConfig` | 从 `~/.ssh/config` 导入档案（只读、预览多选、同名默认跳过） |
+| `bastion.setProfileProxy` | 设置某个档案的本地代理（档案右键「设置这个档案的代理…」） |
+| `bastion.claimAiEndpoint` | 让 AI 连到这个窗口（切换 MCP 端点主导；点底栏「AI」那格） |
+| `bastion.monitorDetails` | 性能监控详情（点底栏 CPU / 内存 / 网络三格） |
 
 ## 终端命名
 
@@ -1092,7 +1102,7 @@ modern（带 `_meta` 版本 / 版本头） | 结果带 `resultType:"complete"`�
 | 只能读写文件、不支持 MCP 的 | ② 文件桥（`bastion-command.txt` → `bastion-last-output.txt`） | 让 AI 把命令写进文件 |
 
 > 2026-12-02：原来的「语言模型工具」（`contributes.languageModelTools`，Copilot agent 模式直连）
-> **已删除** —— Copilot 和其它助手一样走 MCP，工具与行为完全不变（13 个工具）。
+> **已删除** —— Copilot 和其它助手一样走 MCP，工具与行为完全不变（现在 15 个工具）。
 
 | 工具 | 作用 | 只读 |
 |---|---|---|
@@ -1217,13 +1227,15 @@ AI 遇到需要人来的地方           →  你直接在终端里操作  →  
 - `bastion.sessionNumber`：终端名前加会话号（`#1`、`#2`…），默认 `true`。
 - `bastion.uploadOverwrite`：上传遇到远端同名文件怎么办，`skip`（默认）/ `overwrite` / `rename`。
 - `bastion.sshConfigPath`：「从 ~/.ssh/config 导入档案」读哪个文件，默认 `~/.ssh/config`（只读）。
+- `bastion.proxy`：全局默认的本地代理（`socks5://127.0.0.1:7890` / `http://127.0.0.1:7891`）；档案里单独写 `proxy` 的以档案为准，写 `direct` 强制直连；留空 = 直连（见「经本地代理连接」）。
+- `bastion.downloadDir`：下载（`sz`）落盘目录；留空 = 工作区下 `.bastion-downloads/`（无工作区则 `~/.bastionshell/downloads/`）；AI 的 `bastion_pull` 落在同一个地方。
 - `bastion.deployTerminalPolicy`：部署结束后会话终端的处理，默认 `closeSuccess`。
 - `bastion.mcpEnabled`：把会话工具通过 **MCP** 暴露给 AI，默认 `true`（装完即自动注册给 VS Code；关掉则端点不启动）。
 - `bastion.monitor.enabled` / `bastion.monitor.interval`：底栏性能监控（直连 Linux：CPU 折线 + 内存 + 网络）总开关（默认开）与采样间隔（默认 2000ms，1000–10000）。
-- `bastion.monitor.cpuWarnPct` / `cpuErrorPct` / `memWarnPct` / `memErrorPct`：底栏变黄/变红的阈值，默认 CPU 70/85、内存 65/70（内存 70% 即红）。
+- `bastion.monitor.cpuWarnPct` / `bastion.monitor.cpuErrorPct` / `bastion.monitor.memWarnPct` / `bastion.monitor.memErrorPct`：底栏变黄/变红的阈值，默认 CPU 70/85、内存 65/70（内存 70% 即红）。
 - `bastion.mcpPort`：MCP 端点监听的本地端口，默认 `39311`（只在 `127.0.0.1` 上监听；被占用会自动退到随机端口）。
 - `bastion.statusBarItems`：底栏显示哪几个常驻格子，默认全部（`session` / `readonly` / `overwrite` / `keepterm` / `broadcast` / `forward` / `mcp` / `monitor`）。删掉某一项 = 不显示那一格；进度类格子不受此设置影响。
-- `bastion.menuHints.hostPrompt` / `hostPromptLoose` / `userPrompt` / `shellPrompt`：堡垒机菜单提示识别正则，留空用内置默认。
+- `bastion.menuHints.hostPrompt` / `hostPromptLoose` / `userPrompt` / `assetPrompt` / `shellPrompt`：堡垒机菜单提示识别正则，留空用内置默认。
 
 配置文件都在 `~/.bastionshell/`，每份顶部都有中文说明，直接改文件即生效：
 

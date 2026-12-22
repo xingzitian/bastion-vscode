@@ -9,7 +9,7 @@
 >
 > | | 扩展 | 桌面版 |
 > |---|---|---|
-> | MCP 工具 | **13 个**（`core/mcpTools`） | **13 个，同一份实现**（CLI 宿主） |
+> | MCP 工具 | **15 个**（`core/mcpTools`） | **15 个，同一份实现**（CLI 宿主） |
 > | 执行语义 / 传文件 | `core/execJobs` / `core/transferPath` | 同一份 |
 > | 共享文件 | `~/.bastionshell/*.jsonc`、`credentials.json`、`vault-lock.json` | 同一份 |
 > | 人怎么登录 | VS Code 内置终端（MFA 在终端里输） | 窗口里的终端（WebView2） |

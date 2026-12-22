@@ -68,7 +68,7 @@ bastionshell serve xzt xb cana
 
 > 桌面版的「⚡ / 🗂」会直接把这段配好：顶栏有「复制客户端配置」。
 
-## 工具（13 个）
+## 工具（15 个）
 
 | 工具 | 说明 |
 |---|---|
@@ -79,7 +79,8 @@ bastionshell serve xzt xb cana
 `bastion_exec` | 执行命令（能挂哨兵就**只认哨兵**，不会把长命令误判成结束） |
 `bastion_wait` / `bastion_job` / `bastion_cancel` | 作业查询与取消（Ctrl-C，尽力而为） |
 `bastion_tail` | 读屏幕末尾（已去 ANSI、`\r` 覆盖只留最后一段） |
-`bastion_push` / `bastion_pull` | 传文件（直连档案走 **SFTP**，堡垒机自动降级 base64） |
+`bastion_push` / `bastion_pull` | 传文件（直连档案走 **SFTP**，通道打不开自动回退 **rz/sz**；base64 通道已删除） |
+`bastion_write` / `bastion_read` | **写/读远端文本**（`path` + `content`，走 SFTP/rz，**不经过 shell**，没有引号/heredoc 问题；read 默认只回 32KB，可 `tail`/`offset`+`maxBytes`） |
 `bastion_habits` | 读/写个人习惯（`read` / `remember` / `setPrivilege`），写**共享** `habits.jsonc` |
 
 | `bastion_connect` | **AI 新建连接**：密钥档案直接连；密码档案需要宿主有密码（桌面密码框 / stdin 密码表），否则给出可读原因 |
@@ -98,7 +99,7 @@ bastionshell serve xzt xb cana
 
 | 能力 | 扩展 | CLI |
 |---|---|---|
-| 工具数 | 13 | 13（`connect` 已对齐） |
+| 工具数 | 15 | 15（`connect` / `write` / `read` 已对齐） |
 | 行动面板 | ✅ 右侧停靠 / 独立网页 | ✅ `/ui`（可按会话筛） |
 | 传输期键盘锁 / zmodem rz-sz | ✅ | 键盘锁 ❌；`rz`/`sz` 在 `ui` 模式 ✅（桌面终端那条 WS，文件落在 `~/Downloads/BastionShell`），`serve` 的网页终端 ❌ |
 | 部署任务 / 端口转发 / 目录同步 | ✅ | ❌ |
