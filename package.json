@@ -881,7 +881,8 @@
       {
         "command": "bastion.importSshConfig",
         "title": "从 ~/.ssh/config 导入档案…",
-        "category": "BastionShell"
+        "category": "BastionShell",
+        "icon": "$(cloud-download)"
       }
     ],
     "keybindings": [
