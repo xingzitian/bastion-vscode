@@ -23,7 +23,7 @@
 
 **实现**：新增 `core/connectionDebug.ts`（级别解析 `-v/-vv/-vvv`/env、`stripDebugFlags`、`maskSecrets`、`DebugTracer`：相对耗时 `[+1234ms]`、等待心跳/嵌套暂停、`failActive` 收尾、`ssh()` 转发、`effectiveDebugLevel` 兼容旧设置）；扩展 `log.ts`（级别 + 落盘）、`connection.ts`（`connect/handshake/keyboard-interactive/ready/error/close` 事件打点 + MFA 等待）、`sessions.ts`（菜单/弹窗等待）、`extension.ts` / `configCmd.ts`（命令 + 设置同步）；CLI `engine/connect.ts`、`engine/session.ts`（等 shell 提示符）、`cli/main.ts`（旗标/环境变量/usage）；`package.json`（设置 + 命令 + activationEvents）。
 
-**测试**：新增 25 条用例：
+**测试**：新增 26 条用例：
 
 - `connectionDebug.test.ts`（13 条）：级别解析、`-v/-vv/-vvv` 叠加与 env、`stripDebugFlags`（`--exec -v` 保留）、脱敏、时间线/心跳/嵌套等待/超时/中途开级别/动态默认级别、`effectiveDebugLevel`；
 - `logDebug.test.ts`（6 条）：off 不落盘、落盘时间戳、`-vv` 门控（`logVerbose`/`logDebug`）、关闭后不写；
