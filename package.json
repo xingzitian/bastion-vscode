@@ -2,7 +2,7 @@
   "name": "bastion-vscode",
   "displayName": "BastionShell SSH",
   "description": "SSH 堡垒机终端：一次 MFA + 连接复用，多开会话 / 批量部署 / SFTP·rz 传输 / 端口转发 / 快捷命令 / 底栏性能监控；内置凭据管理（查看密码前须通过 Windows Hello、系统密码或本地 PIN）；15 个 MCP 工具让 Copilot / Cursor / Claude Code 直接操作你已登录的会话",
-  "version": "0.4.21",
+  "version": "0.4.22",
   "publisher": "xingzitian",
   "author": "杏子甜",
   "license": "MIT",

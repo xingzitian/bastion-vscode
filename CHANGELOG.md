@@ -1,3 +1,54 @@
+## 0.4.22
+
+### 新增：部署任务「多阶段 / 跨档案 / 调用另一个任务」—— 先在 A 机器上做，成功后再去 B 机器上做
+
+按 2026-12-23 反馈："一个任务需要两台机器来完成，先在 A 上做一部分，再去 B 上做一部分，甚至两个不同的档案"；确认的三条：**阶段失败默认拦后续**、**引用另一个任务同一期做**、**同一 `(档案, 主机)` 跨阶段复用会话**。
+
+以前一个任务只能有 1 个档案 + 一批主机，固定 `preCommand → uploads → script` 按主机逐台跑完 —— A → B（两个档案）只能拆成两个任务再用「批量部署」临时勾选，而批量部署**失败不拦下一个、停止不传播、不能写进文件**。现在：
+
+**写法**（`stages` 有序数组；不写 `stages` 的旧任务行为不变、不用迁移）：
+
+```jsonc
+{
+  "name": "换主库：A 准备 → B 切换",
+  "stages": [
+    { "name": "A 上准备", "profile": "A机", "script": ["systemctl stop app", "tar czf /backup/app.tgz /data/app"] },
+    { "name": "B 上切换", "profile": "B机", "hosts": ["10.0.0.2"], "script": ["systemctl restart app"] }
+  ]
+}
+```
+
+**执行语义**
+
+- **阶段间严格按顺序**；阶段内仍是「逐台主机：`preCommand` → `uploads` → `script`」；不同阶段可不同档案（直连/堡垒机混用）、不同 `hosts` / `userChoice` / `assetId` / `keepTerminal`；没写的 `profile`/`hosts`/`userChoice`/`assetId`/`keepTerminal` 继承顶层；**顶层 `preCommand`/`uploads`/`script` 与 `stages` 不混用**（解析报错，不静默吞）。
+- **失败默认拦后续阶段**：某阶段有任何一台失败 → 后续阶段整段不跑，报告标 `⏹ 未执行（上一阶段失败）`；阶段写 `"continueOnError": true` 才继续（引用阶段写 `true` = 被引用任务里任何阶段失败都不拦后续）。
+- **失败判定**（为让"失败拦后续"有真实信号，0.4.22 起统一）：连接/菜单/会话异常、**命令没等到结束标记**（pending）、**命令退出码非 0**、**上传报错或覆盖/改名模式下有文件被拒收**（按设置 `skip` 跳过同名不算）。`sudo -i` 这类交互式命令没有退出码，不算失败；退出码非 0 只让这一台失败并拦后续阶段，同一台这个阶段里排在后面的命令仍照常执行（旧行为不变：只有 pending 才中止本机后续步骤）。
+- **同一 `(档案, 主机)` 跨阶段复用同一个会话**（`cd` / `sudo -i` / `export` 跨阶段保留）：按需创建、放 `sessions` map；终端在这台**最后一次出现**之后才按 `keepTerminal` / 全局策略回收（成功但后面还有阶段先留着；`closeAll` 且失败会关掉、后续阶段重开）；单阶段旧任务与以前完全一致（成功按 `closeSuccess` 回收、失败保留现场）。
+- **多档案连接**：每阶段按需 `ensureConnection(profile)`；同档案连接池复用（同档案多阶段不重复 MFA），不同档案各自登录一次。
+- **停止 / 停止传播**：沿用「跑完当前这台再停」，剩下的主机 + 后续阶段标 `用户手动停止，未执行`；被引用任务通过 `aliasDeploy` 挂到父任务同一份 `RunningInfo` —— 树里显示运行中，**点它的 ■ 停止会置同一个 abort → 父任务在下一台前停**；单独再点它运行会被单飞锁挡住；被引用任务若已在别处运行，父任务开跑前直接拒绝。
+- **开跑前一次性校验所有阶段**：档案不存在、堡垒机阶段没填目标机、循环引用、引用不存在/重名、顶层命令与 stages 混用、阶段未知字段（`stages[i] 有未知字段「…」`）…有错直接弹出来，**一台都不跑**（不会跑到第 2 阶段才发现写错）。
+- **调用另一个任务**：阶段写 `{ "task": "备份 A" }`（按文件名 id 优先，其次任务名；重名报错列候选）。被引用任务可以是单阶段/多阶段/流水线，展开成阶段插进来并加名字前缀（`备份 A · 停服`），报告/树里标「来自任务」；引用阶段只能写 `name`/`task`/`continueOnError`；**循环/自引用检测**（`A → B → A` 报错）；递归高危扫描（确认框按阶段列出）；被引用任务里再引用（嵌套）也会展开并进单飞锁/停止传播。
+- **报告**：多阶段任务按 `任务 → 阶段 → 主机 → 步骤` 分组（`### 阶段 1/2：…（档案 A机 · 直连 · 来自任务「…」；上传：…）`、`#### 主机`）；汇总计数口径改「阶段 × 主机」（单位「项」，同一台机器出现在多个阶段各算一项）；命令非 0 退出码标 `· 退出码 N` + 警告块；`⏹ 未执行` 区分「已停止」/「上一阶段失败」；旧单阶段/批量报告排版不变。`lastReport.unit`（`台`/`项`）写进 `last.json`，提示文案/发给 AI 同步用「项」；「重跑这台」在多阶段任务里 = 重跑包含该主机的所有阶段（`filterPlanForHosts`；仍是整台重跑）。
+- **树**：多阶段 description `2 阶段 · 3 台次 · A机 → B机`（运行中 `运行中 1/3 · …`）；tooltip 逐阶段列档案/目标机/上传/来源/失败继续，配置问题（含缺档案、堡垒机阶段没填主机）标 `⚠️ 配置有误` 并写原因（与开跑前校验同口径）；运行中状态栏/树进度 `部署 2/5 · 阶段 2/3`。
+- **schema**：`stages` + 阶段字段（`additionalProperties: false`，编辑器标红未知字段；阶段 `preCommand`/`script` 同样支持数组/字符串）；`required` 从 `["name","profile"]` 放宽为 `["name"]`（stages 写法可省顶层 profile）；新增「跨档案 A→B」「调用另一个任务」两个 defaultSnippets。
+- **右键文件「加入部署任务」**：以前只会往顶层 `uploads` 追加 —— 对多阶段任务会变成「顶层 uploads 与 stages 混用 → 报错」。新增 `addUploadToTaskText`（纯函数，保留 JSONC 注释/格式）：单阶段照旧改顶层；多阶段自动加到唯一内联阶段，多个内联阶段弹 QuickPick 让你选；引用阶段不能加（提示去被引用的任务里加）；重复加同一文件不重复；任务文件 stages 有错时拒绝硬改。
+- **文档**：README 新增「多阶段 / 跨档案 / 调用另一个任务」一节 + 部署报告/侧边栏运行说明/JSON 模板字段表更新；`deploy.ts` 文件头中文说明补 stages 全字段。
+
+**实现**：新增 `core/deployPlan.ts`（`buildDeployPlan`：stages/引用展开、继承、前缀、循环检测、重名/缺失报错、`parseErrors` 合并；纯函数 `stageTargets` / `shouldStopAfterStage` / `stageSucceeded` / `judgeDeployFailure` / `judgeUploadFailure` / `filterPlanForHosts`）；`deploy.ts` 严格解析 `stages`（未知字段/类型/空 task → `parseErrors`）+ `addUploadToTaskText`；`deployRun.ts` 重写执行器（预校验 → 单飞锁/别名 → 高危确认 → 阶段×主机循环 → 会话复用 → 终端收尾 → 失败门控/停止 → 报告），`runCommandLines` 记录 `exitCode`，`askKeepTerminals` 改按 `(档案, 主机)` 精确匹配，`addFileToDeployTask` 按阶段追加；`deployRunning.ts` 新增 `aliasDeploy`；`deployReport.ts` / `deployReportView.ts` 阶段分组/退出码/未执行原因/面板阶段标签；`deployTree.ts` 阶段摘要/错误/tooltip + `extension.ts` 传 profiles；`schemas/deploy-task.schema.json`。
+
+**行为变化（旧任务也会感受到，属修正）**：命令退出码非 0 / 没等到结束标记 / 上传失败，以前这台仍算 ✅ 成功（只是报告里有警告/无输出），现在算 ❌ 失败（报告 `**失败原因**` 写清哪条命令退出码多少）——否则「阶段失败拦后续」无从谈起；单阶段任务没有后续阶段，但 `closeSuccess` 会因此保留失败现场终端（以前会当成功关掉）。`sudo -i` 等无退出码命令、上传 `skip` 跳过同名，仍不算失败。e2e 验证时 `gate` 任务 `false` 后 `echo after-false` 仍执行，报告如实记录。
+
+**测试**：新增 47 条（测试总数 973 → 1020；Windows 与 WSL Debian / Node 22.23.4 全绿）：
+
+- `deployPlan.test.ts`（25）：旧任务兼容/缺 profile、stages 内联/继承/覆盖/默认名、顶层命令混用报错、空 stages、parseErrors、空阶段/重名提示、按 id/名称引用、name 覆盖、多阶段引用前缀、嵌套引用、自引用/A→B→A 循环、引用不存在/重名、引用阶段多余字段、continueOnError 继承、`stageTargets`、`shouldStopAfterStage`/`stageSucceeded`、`judgeDeployFailure`（退出码/ pending/交互式/多原因）、`judgeUploadFailure`（skip/overwrite/rename/报错）、`filterPlanForHosts`（含直连按档案 host 匹配）；
+- `deploy.test.ts` +11：stages 字段归一、未知字段/类型错进 parseErrors、stages 非数组/坏项、assetId 空白/userChoice 空串、旧任务 parseErrors 不出现；`addUploadToTaskText`（单阶段顶层/单内联阶段自动/多内联阶段 choices 与重复不叠加/引用阶段报错/全引用报错/文件有错拒绝硬改）；
+- `deployReport.test.ts` +3：阶段分组/跨档案/计数「项」/未执行原因、退出码标出+警告块、多阶段混批量报告；
+- `deployReportView.test.ts` +1：`stageNo`/`stageName`/`stageCount`/`profileId`/`exitCode` 进面板数据、HTML 阶段标签与退出码提示、未执行区分、脚本仍可解析；
+- `deployTree.test.ts`（6）：阶段摘要/台次/档案顺序、运行中进度与 ■、引用来源、配置错误（缺档案/缺目标机/循环）、旧任务原样、Provider 解析引用；
+- `deployRunning.test.ts` +1：`aliasDeploy` 共享运行状态 + 停止传播 + 注销。
+
+真机 e2e（2026-12-23，`root@66.85.92.49`，扩展 runtime 走 vscode 桩 + 假终端，**64/64 通过**）：旧单阶段照旧；同档案两阶段复用会话（`cd /tmp` + `export` 跨阶段保留、只开 1 个终端）；跨档案 A→B（A 写文件 B 读到、各开 1 个终端）；引用另一个任务（展开/前缀/来源/跨任务会话复用）；`false` 退出码 → 阶段 2 整段未执行、B 终端不开、远端文件不存在、报告 0/2 项；`continueOnError: true` → 阶段 2 照跑；用户停止 → 当前这台跑完、后续阶段未执行；**停被引用任务 → 父任务一起停**（`isDeployRunning` 共享、注销干净）；7 类配置错误均在开跑前拒绝且 0 终端；单飞锁（自己/被引用任务）；报告落盘 + sidecar/last.json 单位「项」+ 面板 + 「重跑这台」（多阶段按阶段重跑、失败仍拦后续）。
+
 ## 0.4.21
 
 ### 新增：连接调试 `-v / -vv / -vvv`（等价 `ssh -v/-vv/-vvv`）—— 卡住时看「卡在哪一步、在等什么」

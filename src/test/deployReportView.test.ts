@@ -159,3 +159,72 @@ test('HTML：失败的那台默认展开（不用再点一下）', () => {
   assert.match(html, /class="card' \+ \(h\.ok \? '' : ' open'\)/, '渲染逻辑里失败卡片带 open 类')
   assert.match(html, /\.card\.open \.body \{ display: block; \}/, 'open 类要真的把内容展开')
 })
+
+// ── 多阶段 / 跨档案任务（0.4.22） ────────────────────────────────────────────
+
+test('toReportView + HTML：多阶段结果带阶段序号/名称/档案；非 0 退出码与「上一阶段失败」都有提示', () => {
+  const staged: DeployRun = {
+    task: {
+      name: '换主库',
+      profileId: '',
+      hosts: [],
+      uploads: [],
+      preCommand: [],
+      script: [],
+      userChoice: '1'
+    } as unknown as DeployTask,
+    ms: 3000,
+    stages: [
+      { name: 'A 上准备', profileId: 'A机', direct: true },
+      { name: 'B 上切换', profileId: 'B机', direct: false }
+    ],
+    results: [
+      { host: '10.0.0.1', ok: true, ms: 100, direct: true, stageIndex: 0, profileId: 'A机', steps: [] },
+      {
+        host: '10.0.0.2',
+        ok: false,
+        ms: 200,
+        direct: false,
+        stageIndex: 1,
+        profileId: 'B机',
+        error: '命令退出码非 0（1）：false',
+        steps: [{ label: '脚本', command: 'false', output: '', captured: true, exitCode: 1, ms: 10 }]
+      },
+      {
+        host: '10.0.0.3',
+        ok: false,
+        ms: 0,
+        skipped: true,
+        direct: false,
+        stageIndex: 1,
+        profileId: 'B机',
+        error: '上一阶段（阶段 1「A 上准备」）失败，未执行'
+      }
+    ]
+  }
+  const view = toReportView([staged], 'file:///t.jsonc')
+  const h1 = view.hosts.find((h) => h.host === '10.0.0.1')!
+  assert.equal(h1.stageNo, 1)
+  assert.equal(h1.stageName, 'A 上准备')
+  assert.equal(h1.stageCount, 2)
+  assert.equal(h1.profileId, 'A机')
+  const h2 = view.hosts.find((h) => h.host === '10.0.0.2')!
+  assert.equal(h2.stageNo, 2)
+  assert.equal(h2.stageName, 'B 上切换')
+  assert.equal(h2.profileId, 'B机')
+  assert.equal(h2.steps[0].exitCode, 1, '退出码要带进面板数据')
+  const h3 = view.hosts.find((h) => h.host === '10.0.0.3')!
+  assert.equal(h3.skipped, true)
+
+  const html = buildReportHtml('vscode-webview://t', view)
+  assert.match(html, /"stageNo":1/, '面板 JSON 里带阶段信息')
+  assert.match(html, /"exitCode":1/)
+  assert.match(html, /h\.stageName/, '渲染逻辑按 stageName 显示阶段标签')
+  assert.match(html, /退出码/, '退出码非 0 要有提示')
+  assert.match(html, /上一阶段失败/, '未执行要区分「上一阶段失败」与「手动停止」')
+  assert.match(html, /重跑这台/)
+  assert.doesNotMatch(html, /undefined/, '插值不出 undefined')
+  // 面板脚本仍能被 JS 引擎解析
+  const body = html.slice(html.indexOf('>', html.indexOf('<script nonce=')) + 1, html.indexOf('</script>'))
+  assert.doesNotThrow(() => new vm.Script(body, { filename: 'report-panel.js' }))
+})

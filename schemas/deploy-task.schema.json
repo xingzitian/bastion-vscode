@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "BastionShell 部署任务",
-  "description": "一个任务 = 「往哪些机器、上传哪些文件、跑什么命令」。保存即生效，侧边栏「部署任务」里右键运行。",
+  "description": "一个任务 = 「往哪些机器、上传哪些文件、跑什么命令」。保存即生效，侧边栏「部署任务」里右键运行。多阶段 / 跨档案 / 调用另一个任务用 stages（0.4.22+）；不写 stages 就是旧的单阶段任务。",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -12,19 +12,19 @@
     },
     "profile": {
       "type": "string",
-      "markdownDescription": "**连接档案名**。必须和 `~/.bastionshell/profiles.jsonc` 里的 `name` 完全一致（大小写敏感）。\n\n可在侧边栏「连接档案」里看到现有档案名。\n\n> 档案分两种模式：**直连**（普通服务器）和**堡垒机**。模式决定 `hosts` 和 `userChoice` 是否生效。",
+      "markdownDescription": "**连接档案名**。必须和 `~/.bastionshell/profiles.jsonc` 里的 `name` 完全一致（大小写敏感）。\n\n可在侧边栏「连接档案」里看到现有档案名。\n\n- **单阶段任务（不写 stages）**：必填。\n- **多阶段任务（写 stages）**：可选 —— 作为各阶段的缺省档案；阶段里自己写 `profile` 就用阶段自己的（跨档案任务：A 阶段用档案 A，B 阶段用档案 B）。\n\n> 档案分两种模式：**直连**（普通服务器）和**堡垒机**。模式决定 `hosts` 和 `userChoice` 是否生效。",
       "examples": ["生产", "国内"]
     },
     "hosts": {
       "type": "array",
       "items": { "type": "string" },
-      "markdownDescription": "**目标机器列表**（IP 或主机名），只会**逐台**执行，每台开一个会话。\n\n⚠️ **只在堡垒机档案下有效**：\n- **堡垒机档案**：必填。程序会逐台过菜单选机 → 选用户 → 执行。\n- **直连档案**：**不用填，填了也会被忽略** —— 目标机就是档案自己那台（`profiles.jsonc` 里的 `host`），程序直接连上去执行，省掉选机和选用户两步。\n\n全部跑完会生成一份 Markdown 报告（每台的成功/失败 + **每条命令的实际输出**）。",
+      "markdownDescription": "**目标机器列表**（IP 或主机名），只会**逐台**执行，每台开一个会话。\n\n⚠️ **只在堡垒机档案下有效**：\n- **堡垒机档案**：必填（多阶段任务里写在该阶段的 `hosts`；顶层 `hosts` 作阶段缺省值）。\n- **直连档案**：**不用填，填了也会被忽略** —— 目标机就是档案自己那台（`profiles.jsonc` 里的 `host`），程序直接连上去执行，省掉选机和选用户两步。\n\n全部跑完会生成一份 Markdown 报告（每台的成功/失败 + **每条命令的实际输出**）。",
       "examples": [["10.0.0.10", "10.0.0.11"]]
     },
     "uploads": {
       "type": "array",
       "items": { "type": "string" },
-      "markdownDescription": "**要上传的本地文件路径**（建议写绝对路径，如 `D:/work/myapp.yaml`）。\n\n通过 rz（ZMODEM）传到目标机的**当前目录**，所以通常先用 `preCommand` 里的 `cd` 切过去。\n\n> 遇到远端同名文件怎么办由 `bastion.uploadOverwrite` 决定（默认跳过）。",
+      "markdownDescription": "**要上传的本地文件路径**（建议写绝对路径，如 `D:/work/myapp.yaml`）。\n\n通过 rz（ZMODEM）传到目标机的**当前目录**，所以通常先用 `preCommand` 里的 `cd` 切过去。\n\n> 遇到远端同名文件怎么办由 `bastion.uploadOverwrite` 决定（默认跳过）。\n>\n> 写 `stages` 时：上传请写在各阶段里；顶层 `uploads` 不再生效（解析会报错）。",
       "examples": [["D:/work/myapp.yaml"]]
     },
     "preCommand": {
@@ -39,7 +39,7 @@
           "markdownDescription": "也支持字符串，用 `\\n` 分隔多行：`\"sudo -i\\ncd /etc\"`"
         }
       ],
-      "markdownDescription": "**上传前**在目标机执行的命令。\n\n**推荐用数组写法，一行一个元素**（和快捷命令、docker compose 一个手感）：\n```jsonc\n\"preCommand\": [\n  \"sudo -i\",\n  \"cd /etc\"\n]\n```\n也支持字符串（用 `\\n` 分隔），两种可以混用。\n\n> 命令是**逐行执行**的：每行的输出会和这行对上、写进部署报告。\n> 所以 `sudo -i` 这类交互式命令单独占一行最合适 —— 它下面那行能精确捕获输出。",
+      "markdownDescription": "**上传前**在目标机执行的命令。\n\n**推荐用数组写法，一行一个元素**（和快捷命令、docker compose 一个手感）：\n```jsonc\n\"preCommand\": [\n  \"sudo -i\",\n  \"cd /etc\"\n]\n```\n也支持字符串（用 `\\n` 分隔），两种可以混用。\n\n> 命令是**逐行执行**的：每行的输出会和这行对上、写进部署报告。\n> 所以 `sudo -i` 这类交互式命令单独占一行最合适 —— 它下面那行能精确捕获输出。\n>\n> 写 `stages` 时：前置命令写在各阶段里；顶层 `preCommand` 不再生效（解析会报错）。",
       "examples": [["sudo -i", "cd /etc"], "sudo -i\ncd /etc"]
     },
     "script": {
@@ -54,29 +54,102 @@
           "markdownDescription": "也支持字符串，用 `\\n` 分隔多行"
         }
       ],
-      "markdownDescription": "**上传完成后**执行的命令，写法同 `preCommand`（推荐数组，一行一个元素）。每行的输出都会记进报告。\n\n例：`[\"systemctl restart nginx\", \"systemctl status nginx\"]`",
+      "markdownDescription": "**上传完成后**执行的命令，写法同 `preCommand`（推荐数组，一行一个元素）。每行的输出都会记进报告。\n\n例：`[\"systemctl restart nginx\", \"systemctl status nginx\"]`\n\n> 写 `stages` 时：脚本写在各阶段里；顶层 `script` 不再生效（解析会报错）。",
       "examples": [["systemctl restart nginx"], "systemctl restart nginx"]
     },
     "userChoice": {
       "type": "string",
-      "markdownDescription": "堡垒机二级菜单**选用户的序号**，默认 `1`。**直连档案下会被忽略**（没有这一步）。\n\n留空字符串 `\"\"` 表示这台机器不需要选用户 —— 有些管理员账号输完 IP 就直接进 shell。\n\n（程序也能自动识别这一步有没有出现，但显式留空更确定、也更省时间。）",
+      "markdownDescription": "堡垒机二级菜单**选用户的序号**，默认 `1`。**直连档案下会被忽略**（没有这一步）。\n\n留空字符串 `\"\"` 表示这台机器不需要选用户 —— 有些管理员账号输完 IP 就直接进 shell。\n\n（程序也能自动识别这一步有没有出现，但显式留空更确定、也更省时间。）\n\n> 写 `stages` 时：顶层值作阶段缺省值；阶段里可覆盖。",
       "examples": ["1", ""]
     },
     "assetId": {
       "type": "string",
-      "markdownDescription": "**资产 ID**（可选）。**只在「一个 IP 在堡垒机里匹配到多条资产」时才需要**：\n\n同一个 IP 可能既有 Linux 本体、又有一台 Gateway（网关），这时堡垒机会列一张资产表让你输资产 ID —— 这里填**表里 ID 列的那个数字**。\n\n不写的话：只有一条候选会自动选，多条会**弹窗问你**（不会盲选一条 —— 那等于把命令执行到可能是另一台机器上）。",
+      "markdownDescription": "**资产 ID**（可选）。**只在「一个 IP 在堡垒机里匹配到多条资产」时才需要**：\n\n同一个 IP 可能既有 Linux 本体、又有一台 Gateway（网关），这时堡垒机会列一张资产表让你输资产 ID —— 这里填**表里 ID 列的那个数字**。\n\n不写的话：只有一条候选会自动选，多条会**弹窗问你**（不会盲选一条 —— 那等于把命令执行到可能是另一台机器上）。\n\n> 写 `stages` 时：顶层值作阶段缺省值；阶段里可覆盖。",
       "examples": ["1", "2"]
     },
     "keepTerminal": {
       "type": "boolean",
-      "markdownDescription": "可选。**本任务跑完后要不要保留会话终端**：\n\n- `true` = 保留（方便盯着现场，报告里也仍有每条命令的输出）\n- `false` = 成功后回收\n- **不写 = 跟随全局设置** `bastion.deployTerminalPolicy`\n\n为什么要有任务级开关：「这个任务想盯、那个不用」很常见，每跑一次就去改全局设置太别扭。",
+      "markdownDescription": "可选。**本任务跑完后要不要保留会话终端**：\n\n- `true` = 保留（方便盯着现场，报告里也仍有每条命令的输出）\n- `false` = 成功后回收\n- **不写 = 跟随全局设置** `bastion.deployTerminalPolicy`\n\n为什么要有任务级开关：「这个任务想盯、那个不用」很常见，每跑一次就去改全局设置太别扭。\n\n> 多阶段任务：同一 (档案, 主机) 跨阶段复用同一个会话，**在它最后一次出现之后**才按这里（或阶段自己的 `keepTerminal`）回收。",
       "examples": [true, false]
+    },
+    "stages": {
+      "type": "array",
+      "markdownDescription": "**多阶段 / 跨档案 / 调用另一个任务**（0.4.22+）：有序阶段列表。**先跑完阶段 1（它自己的档案 + 目标机），再去阶段 2……**\n\n```jsonc\n\"stages\": [\n  { \"name\": \"A 上准备\", \"profile\": \"A机\", \"script\": [\"systemctl stop app\"] },\n  { \"name\": \"B 上切换\", \"profile\": \"B机\", \"hosts\": [\"10.0.0.2\"], \"script\": [\"systemctl restart app\"] }\n]\n```\n\n**规则**：\n- 每个阶段可以有自己的 `profile` / `hosts` / `preCommand` / `uploads` / `script`；**不同阶段可以是不同档案**（A 机档案做完再去 B 机档案；直连/堡垒机可混用）。\n- 阶段的 `profile` / `hosts` / `userChoice` / `assetId` / `keepTerminal` 没写时继承顶层同名值；**顶层 `preCommand` / `uploads` / `script` 与 `stages` 不混用**（写了会报错，命令请写进阶段）。\n- **阶段间严格按顺序**。某阶段有失败（连接/菜单失败、命令没等到结束标记、**命令退出码非 0**、上传报错/拒收）→ **默认拦后续阶段**（后面全部标「未执行」）；阶段写 `\"continueOnError\": true` 才继续。\n- **同一 (档案, 主机) 在多个阶段出现时复用同一个会话**（跨阶段保留 `cd` / `sudo -i` / 环境变量）；终端在它最后一次出现之后才按 `keepTerminal` / 全局策略回收。\n- 阶段里写 `{ \"task\": \"另一个任务\" }` = **调用另一个部署任务**：把它展开成阶段插在这里（可按文件名 id 或任务名引用；禁止循环引用；引用阶段只能写 `name` / `task` / `continueOnError`）。\n- 停止：沿用「跑完当前这台再停」；剩下的主机与后续阶段标「未执行」。被引用任务的 ■ 停止会传到父任务。\n\n> 失败判定里「退出码非 0」只影响**后续阶段**；同一台机器这个阶段里排在后面的命令仍会照常执行（和旧行为一致：只有没等到结束标记才会中止本机后续步骤）。",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "markdownDescription": "阶段显示名（报告/树/日志里用）。不写 = `阶段 N`；引用阶段不写 = 被引用任务名。",
+            "examples": ["A 上准备"]
+          },
+          "task": {
+            "type": "string",
+            "markdownDescription": "**引用另一个部署任务**（按文件名 id 优先，其次任务名；重名会报错让你改成 id）。\n\n写 `task` 时这个阶段**只能再写 `name` / `task` / `continueOnError`** —— 档案、目标机、命令都在被引用的任务里；引用阶段写别的字段会报错。\n\n例：`{ \"name\": \"先备份\", \"task\": \"备份 A\" }`",
+            "examples": ["备份 A", "deploy-backup"]
+          },
+          "profile": {
+            "type": "string",
+            "markdownDescription": "**这个阶段用的连接档案**（跨档案任务就靠它：A 阶段写 A 机档案，B 阶段写 B 机档案）。不写 = 继承顶层 `profile`。\n\n直连档案：目标机就是档案自己那台；堡垒机档案：配合 `hosts` 用。",
+            "examples": ["A机", "B机"]
+          },
+          "hosts": {
+            "type": "array",
+            "items": { "type": "string" },
+            "markdownDescription": "**这个阶段的目标机**（堡垒机档案必填；直连档案忽略，目标机=档案自己的 host）。不写 = 继承顶层 `hosts`。",
+            "examples": [["10.0.0.2"]]
+          },
+          "uploads": {
+            "type": "array",
+            "items": { "type": "string" },
+            "markdownDescription": "**这个阶段要上传的文件**（完整路径；报告只显示文件名）。在阶段的前置命令之后、脚本之前上传；跳过/覆盖/改名由 `bastion.uploadOverwrite` 决定。\n\n> 上传报错或「覆盖/改名」模式下有文件被拒收 → 这个阶段算失败（默认拦后续阶段）；按设置 `skip` 跳过同名不算失败。",
+            "examples": [["D:/work/app.tar.gz"]]
+          },
+          "preCommand": {
+            "oneOf": [
+              { "type": "array", "items": { "type": "string" }, "markdownDescription": "**推荐：数组，一行一个元素**" },
+              { "type": "string", "markdownDescription": "也支持字符串，用 `\\n` 分隔多行" }
+            ],
+            "markdownDescription": "这个阶段**上传前**执行的命令（写法同顶层 `preCommand`）。",
+            "examples": [["sudo -i", "cd /etc"]]
+          },
+          "script": {
+            "oneOf": [
+              { "type": "array", "items": { "type": "string" }, "markdownDescription": "**推荐：数组，一行一个元素**" },
+              { "type": "string", "markdownDescription": "也支持字符串，用 `\\n` 分隔多行" }
+            ],
+            "markdownDescription": "这个阶段**上传后**执行的命令（写法同顶层 `script`）。",
+            "examples": [["systemctl restart app"]]
+          },
+          "userChoice": {
+            "type": "string",
+            "markdownDescription": "这个阶段的堡垒机选用户序号（不写 = 继承顶层，再默认 `1`；直连档案忽略）。",
+            "examples": ["1", ""]
+          },
+          "assetId": {
+            "type": "string",
+            "markdownDescription": "这个阶段的资产 ID（不写 = 继承顶层）。只在堡垒机「一个 IP 匹配多条资产」时需要。",
+            "examples": ["1"]
+          },
+          "keepTerminal": {
+            "type": "boolean",
+            "markdownDescription": "这个阶段对应终端的保留策略（不写 = 继承顶层 `keepTerminal` / 全局设置）。\n\n注意：同一 (档案, 主机) 跨阶段复用会话，**在它最后一次出现之后**才按那时生效的策略回收。",
+            "examples": [true, false]
+          },
+          "continueOnError": {
+            "type": "boolean",
+            "markdownDescription": "**这个阶段失败后是否继续后续阶段**。默认 `false` = 拦后续阶段（后面全部标「未执行」）。\n\n- 内联阶段写 `true`：这个阶段失败不拦后面的阶段。\n- 引用阶段写 `true`：被引用任务里**任何**阶段失败都不拦后续（包括后面的阶段）。",
+            "examples": [true]
+          }
+        }
+      }
     }
   },
-  "required": ["name", "profile"],
+  "required": ["name"],
   "defaultSnippets": [
     {
-      "label": "完整任务骨架",
+      "label": "完整任务骨架（单阶段）",
       "description": "带全部字段的任务模板（命令用数组写法）",
       "body": {
         "name": "${1:新任务}",
@@ -87,6 +160,37 @@
         "script": ["${6:systemctl restart xxx}"],
         "userChoice": "1",
         "assetId": ""
+      }
+    },
+    {
+      "label": "多阶段：跨档案 A→B（先 A 后 B）",
+      "description": "一个任务先在 A 机器（档案 A）上准备，成功后再去 B 机器（档案 B）上切换；A 失败默认不动 B",
+      "body": {
+        "name": "${1:换主库：A 准备 → B 切换}",
+        "stages": [
+          {
+            "name": "${2:A 上准备}",
+            "profile": "${3:A机}",
+            "script": ["${4:systemctl stop app}", "${5:tar czf /backup/app.tgz /data/app}"]
+          },
+          {
+            "name": "${6:B 上切换}",
+            "profile": "${7:B机}",
+            "hosts": ["${8:10.0.0.2}"],
+            "script": ["${9:systemctl restart app}", "${10:systemctl status app}"]
+          }
+        ]
+      }
+    },
+    {
+      "label": "调用另一个任务（流水线）",
+      "description": "按顺序调用已有任务；被引用任务各自带自己的档案/目标机/命令；前一个失败默认不跑后面的",
+      "body": {
+        "name": "${1:部署流水线}",
+        "stages": [
+          { "name": "${2:先备份}", "task": "${3:备份 A}" },
+          { "name": "${4:再切换}", "task": "${5:切换 B}" }
+        ]
       }
     }
   ]

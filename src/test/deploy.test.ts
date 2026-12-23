@@ -17,6 +17,7 @@ import {
   readDeployTaskByUri,
   normalizeCommands,
   resolveTerminalPolicy,
+  addUploadToTaskText,
   DEPLOY_TASK_HEADER,
   DEPLOY_TASK_TEMPLATE,
   TASK_EXT
@@ -306,4 +307,171 @@ test('assetId：写了才生效，空串/写错类型都当没写（不能让手
   assert.equal(byId.get('A2')!.assetId, undefined, '空白串 = 没写')
   assert.equal(byId.get('A3')!.assetId, undefined, '类型写错 = 没写（宁可弹窗问，也不拿数字 3 去猜）')
   assert.equal(byId.get('A4')!.assetId, undefined, '不写就是没写')
+})
+
+// ── stages 解析（0.4.22 多阶段 / 跨档案 / 引用任务） ──────────────────────────
+
+function writeStagedTask(id: string, data: unknown): ReturnType<typeof readDeployTaskByUri> {
+  resetTasksDir()
+  const file = path.join(tasksDir, `${id}.jsonc`)
+  fs.writeFileSync(file, JSON.stringify(data), 'utf8')
+  return readDeployTaskByUri({ fsPath: file } as never)
+}
+
+test('stages 解析：阶段字段归一（命令字符串按行拆、uploads/hosts 数组）、引用字段保留', () => {
+  const t = writeStagedTask('staged1', {
+    name: '换主库',
+    stages: [
+      { name: 'A 上准备', profile: 'A机', hosts: ['10.0.0.1'], script: 'echo a\necho b' },
+      { name: 'B 上切换', task: '备份A' }
+    ]
+  })!
+  assert.ok(t, '应能解析')
+  assert.equal(t.parseErrors, undefined)
+  assert.equal(t.stages!.length, 2)
+  assert.equal(t.stages![0].name, 'A 上准备')
+  assert.equal(t.stages![0].profile, 'A机')
+  assert.deepEqual(t.stages![0].hosts, ['10.0.0.1'])
+  assert.deepEqual(t.stages![0].script, ['echo a', 'echo b'])
+  assert.equal(t.stages![1].task, '备份A')
+  assert.equal(t.profileId, '', 'stages 模式下顶层 profile 可省略')
+})
+
+test('stages 解析：未知字段 / 类型不对 → 记进 parseErrors（不静默吞；文件仍可读出来让人修）', () => {
+  const t = writeStagedTask('staged-bad', {
+    name: '写错的任务',
+    stages: [
+      { name: 'A', profile: 'p', scripts: ['echo typo'] },
+      { name: 'B', profile: 'p', hosts: '10.0.0.1', uploads: ['/tmp/u'], preCommand: 123, script: ['x'], continueOnError: 'yes', keepTerminal: 1 },
+      { name: 'C', profile: 'p', task: '' }
+    ]
+  })!
+  assert.ok(t, '有错也要能解析出任务（不然树里看不到、也没法改）')
+  const errs = (t.parseErrors ?? []).join('\n')
+  assert.match(errs, /stages\[1\] 有未知字段「scripts」/, errs)
+  assert.match(errs, /stages\[2\]\.hosts 必须是字符串数组/, errs)
+  assert.match(errs, /stages\[2\]\.preCommand 必须是字符串或字符串数组/, errs)
+  assert.match(errs, /stages\[2\]\.continueOnError 必须是 true \/ false/, errs)
+  assert.match(errs, /stages\[2\]\.keepTerminal 必须是 true \/ false/, errs)
+  assert.match(errs, /stages\[3\]\.task 不能为空/, errs)
+  assert.equal(t.stages!.length, 3)
+})
+
+test('stages 不是数组 / 阶段不是对象 → parseErrors；空数组可解析（计划器再报空）', () => {
+  const t1 = writeStagedTask('staged-not-array', { name: 'X', stages: { a: 1 } })!
+  assert.match((t1.parseErrors ?? []).join('\n'), /"stages" 必须是数组/)
+  assert.deepEqual(t1.stages, [])
+
+  const t2 = writeStagedTask('staged-bad-item', { name: 'X', profile: 'p', stages: ['oops', { name: '好阶段', script: ['x'] }] })!
+  assert.match((t2.parseErrors ?? []).join('\n'), /stages\[1\] 不是对象/)
+  assert.equal(t2.stages!.length, 1, '坏项跳过，好阶段照常解析')
+})
+
+test('阶段 assetId 空白 = 没写；userChoice 空串原样保留（不选用户）', () => {
+  const t = writeStagedTask('staged-asset', {
+    name: 'X',
+    stages: [
+      { name: 'A', profile: 'p', assetId: '  ', userChoice: '' },
+      { name: 'B', profile: 'p', assetId: ' 3 ', userChoice: '2' }
+    ]
+  })!
+  assert.equal(t.stages![0].assetId, undefined)
+  assert.equal(t.stages![0].userChoice, '')
+  assert.equal(t.stages![1].assetId, '3')
+  assert.equal(t.stages![1].userChoice, '2')
+})
+
+test('旧任务（不写 stages）：parseErrors 不出现、stages 为 undefined（行为不变）', () => {
+  const t = writeStagedTask('legacy-ok', { name: '旧任务', profile: 'p', hosts: ['h'], script: ['x'] })!
+  assert.equal(t.parseErrors, undefined)
+  assert.equal(t.stages, undefined)
+  assert.deepEqual(t.script, ['x'])
+})
+
+// ── 右键「加入部署任务」：多阶段任务要加到对应阶段（引用阶段不能加） ──────────────
+
+test('加入部署任务：单阶段（无 stages）→ 照旧改顶层 uploads，保留中文注释', () => {
+  const text = '{\n  // 中文注释不能丢\n  "name": "旧任务",\n  "profile": "p",\n  "hosts": ["h"],\n  "uploads": ["/old/a.txt"]\n}\n'
+  const r = addUploadToTaskText(text, 'D:/work/new.txt')
+  assert.equal(r.ok, true)
+  assert.match(r.text!, /\/\/ 中文注释不能丢/)
+  const parsed = JSON.parse(r.text!.replace(/^\s*\/\/.*$/gm, ''))
+  assert.deepEqual(parsed.uploads, ['/old/a.txt', 'D:/work/new.txt'])
+  assert.match(r.target!, /顶层 uploads/)
+})
+
+test('加入部署任务：多阶段但只有一个内联阶段 → 自动加到该阶段（不碰顶层 uploads）', () => {
+  const text = JSON.stringify({
+    name: '单阶段版',
+    stages: [{ name: '唯一阶段', profile: 'p', script: ['x'] }]
+  })
+  const r = addUploadToTaskText(text, 'D:/work/new.txt')
+  assert.equal(r.ok, true)
+  assert.match(r.target!, /阶段 1「唯一阶段」/)
+  const parsed = JSON.parse(r.text!)
+  assert.deepEqual(parsed.stages[0].uploads, ['D:/work/new.txt'])
+  assert.equal(parsed.uploads, undefined, '不能偷偷加到顶层（顶层 uploads 与 stages 混用会报错）')
+})
+
+test('加入部署任务：多个内联阶段 → 返回 choices 让用户选；带 stageIndex 再调一次 → 加到指定阶段', () => {
+  const text = JSON.stringify({
+    name: '多阶段',
+    stages: [
+      { name: 'A 上准备', profile: 'A机', script: ['x'] },
+      { name: '先备份', task: '备份 A' },
+      { name: 'B 上切换', profile: 'B机', hosts: ['10.0.0.2'], script: ['y'] }
+    ]
+  })
+  const r0 = addUploadToTaskText(text, 'D:/work/b.txt')
+  assert.equal(r0.ok, true)
+  assert.equal(r0.text, undefined, '还没选阶段，不该改文件')
+  assert.deepEqual(
+    r0.choices!.map((c) => c.index),
+    [0, 2],
+    '引用阶段（task）不出现在可选列表里'
+  )
+  assert.match(r0.choices![1].label, /阶段 3：B 上切换/)
+  assert.match(r0.choices![1].description, /档案 B机/)
+
+  const r1 = addUploadToTaskText(text, 'D:/work/b.txt', 2)
+  assert.equal(r1.ok, true)
+  assert.match(r1.target!, /阶段 3「B 上切换」/)
+  const parsed = JSON.parse(r1.text!)
+  assert.deepEqual(parsed.stages[2].uploads, ['D:/work/b.txt'])
+  assert.deepEqual(parsed.stages[0].uploads, undefined, '别的阶段不受影响')
+
+  // 重复加同一个文件 → 不重复
+  const r2 = addUploadToTaskText(r1.text!, 'D:/work/b.txt', 2)
+  assert.deepEqual(JSON.parse(r2.text!).stages[2].uploads, ['D:/work/b.txt'])
+})
+
+test('加入部署任务：指向引用阶段 / 不存在的阶段 → 明确报错', () => {
+  const text = JSON.stringify({
+    name: '多阶段',
+    stages: [
+      { name: 'A', profile: 'A机', script: ['x'] },
+      { name: '引用', task: '备份 A' }
+    ]
+  })
+  const r1 = addUploadToTaskText(text, 'D:/work/a.txt', 1)
+  assert.equal(r1.ok, false)
+  assert.match(r1.error!, /引用其他任务的阶段/)
+  const r2 = addUploadToTaskText(text, 'D:/work/a.txt', 9)
+  assert.equal(r2.ok, false)
+})
+
+test('加入部署任务：所有阶段都是引用 → 报错提示去被引用任务里加', () => {
+  const text = JSON.stringify({ name: '流水线', stages: [{ task: '备份 A' }, { task: '切换 B' }] })
+  const r = addUploadToTaskText(text, 'D:/work/a.txt')
+  assert.equal(r.ok, false)
+  assert.match(r.error!, /全是引用其他任务/)
+})
+
+test('加入部署任务：任务文件 stages 有错 / JSON 语法错 → 报错不硬改', () => {
+  const r1 = addUploadToTaskText('{ "name": "x", "stages": [{ "name": "A", "scripts": ["typo"] }] }', 'D:/work/a.txt')
+  assert.equal(r1.ok, false)
+  assert.match(r1.error!, /stages 写错了/)
+  const r2 = addUploadToTaskText('{ "name": "x", ', 'D:/work/a.txt')
+  assert.equal(r2.ok, false)
+  assert.match(r2.error!, /语法错误/)
 })

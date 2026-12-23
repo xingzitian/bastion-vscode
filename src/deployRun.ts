@@ -6,7 +6,6 @@ import * as vscode from 'vscode'
 import { resolveProfile } from './profiles'
 import * as fs from 'fs'
 import * as path from 'path'
-import { parse as parseJsonc, modify, applyEdits, ParseError } from 'jsonc-parser'
 import { BastionTerminal, isMarkerSafe, stripAnsi } from './terminal'
 import type { SharedConnection } from './connection'
 import type { ConnectionProfile } from './profiles'
@@ -19,6 +18,7 @@ import {
   deleteDeployTaskFile,
   readDeployTaskByUri,
   resolveTerminalPolicy,
+  addUploadToTaskText,
   type TerminalPolicy
 } from './deploy'
 import { findDangerousIn, describeDanger } from './core/danger'
@@ -31,11 +31,22 @@ import { sleep, ctx, terminals, activeIsBastion, deployProvider } from './state'
 import { updateStatusBar, updateKeepTerminalSlot } from './slots'
 import { ensureConnection, openSessionToHost, openTerminal } from './sessions'
 import { HostResult, DeployRun, renderDeployReport, capForAi, type StepResult } from './core/deployReport'
+import {
+  buildDeployPlan,
+  filterPlanForHosts,
+  judgeDeployFailure,
+  judgeUploadFailure,
+  shouldStopAfterStage,
+  stageTargets,
+  type DeployPlan,
+  type DeployStage
+} from './core/deployPlan'
 import { sendTextToAIChat } from './aiChat'
 import { toReportView, showReportPanel, type ReportView } from './deployReportView'
 import {
   registerDeploy,
   unregisterDeploy,
+  aliasDeploy,
   getRunningDeploy,
   abortDeploy,
   isDeployRunning
@@ -95,7 +106,9 @@ export async function runCommandLines(
       // 所以给足时间；15 分钟还没等到就当它卡住，别再把下一条命令塞进去。
       const output = stripAnsi(await term.exec(cmd, { maxMs: 15 * 60_000 }))
       const done = term.lastExecMarkerSeen
-      out.push({ label, command: cmd, output, captured: true, pending: !done, ms: Date.now() - t0 })
+      // 退出码（0.4.22+）：能加哨兵的命令才有；非 0 → 这一台按失败处理（默认拦后续阶段）
+      const exitCode = term.lastExitCode
+      out.push({ label, command: cmd, output, captured: true, pending: !done, exitCode, ms: Date.now() - t0 })
       if (!done) {
         // 这条没确认完成 → 后面的命令绝不能继续发：会把新输入搅进还在跑的命令里
         // （真机：`sleep 10` 期间下一条命令被塞进去，报告还写"很可能没执行"）。
@@ -165,17 +178,27 @@ export async function toggleKeepDeployTerminal(): Promise<void> {
 }
 
 /**
- * 部署任务开跑前检查 preCommand / script 里的高危操作。
+ * 部署任务开跑前检查所有阶段（含引用的任务）里的高危操作。
  * 返回 true = 可以继续（没命中，或用户确认要跑）。
  *
  * 这里用「确认」而不是像 AI 那样直接拦：命令是你自己写的，你有权执行，
- * 但如果里面藏着 `rm -rf /`，至少让你先看一眼。
+ * 但如果里面藏着 `rm -rf /`，至少让你先看一眼（多阶段会按阶段列出）。
  */
-export async function confirmDangerousDeploy(task: DeployTask): Promise<boolean> {
-  const found = findDangerousIn([
-    { label: '前置命令', text: task.preCommand.join('\n') },
-    { label: '执行脚本', text: task.script.join('\n') }
-  ], getDangerRules())
+export async function confirmDangerousDeploy(task: DeployTask, plan?: DeployPlan): Promise<boolean> {
+  const entries: Array<{ label: string; text: string }> = []
+  if (plan && plan.staged) {
+    for (const s of plan.stages) {
+      if (s.preCommand.length > 0) {
+        entries.push({ label: `阶段 ${s.no}「${s.name}」· 前置命令`, text: s.preCommand.join('\n') })
+      }
+      if (s.script.length > 0) {
+        entries.push({ label: `阶段 ${s.no}「${s.name}」· 脚本`, text: s.script.join('\n') })
+      }
+    }
+  } else {
+    entries.push({ label: '前置命令', text: task.preCommand.join('\n') }, { label: '执行脚本', text: task.script.join('\n') })
+  }
+  const found = findDangerousIn(entries, getDangerRules())
   if (found.length === 0) return true
 
   const detail = found.map((f) => `【${f.label}】\n${describeDanger(f.hits)}`).join('\n\n')
@@ -188,137 +211,104 @@ export async function confirmDangerousDeploy(task: DeployTask): Promise<boolean>
   return pick === '仍然执行'
 }
 
-/** 在一个已经就绪的会话上跑完一个任务，返回这一步的结果 */
-async function runTaskOnTerminal(
-  term: BastionTerminal,
-  profile: ConnectionProfile,
-  task: DeployTask,
-  host: string,
-  policy: DeployTerminalPolicy,
-  vt: vscode.Terminal,
+// ── 多阶段执行：会话复用 + 阶段步骤 ────────────────────────────────────────
+
+/** 一条「阶段 × 主机」的会话（同一 (档案, 主机) 跨阶段复用同一个终端/会话） */
+interface StageSession {
+  term: BastionTerminal
+  vt: vscode.Terminal
+  profile: ConnectionProfile
   direct: boolean
-): Promise<HostResult> {
-  const t0 = Date.now()
-  const steps: StepResult[] = []
-  // 习惯里记了「这台机器 sudo 免密」时，`sudo <命令>` 也能用哨兵精确捕获输出
-  const allowPlainSudo = resolvePrivilege(getHabits(), profile.name) === 'sudo'
-  try {
-    if (task.preCommand.length > 0) {
-      steps.push(...(await runCommandLines(term, '前置命令', task.preCommand, allowPlainSudo)))
-    }
-    if (task.uploads.length > 0) {
-      const up0 = Date.now()
-      const { skipped, mode, error: uploadError } = await term.upload(task.uploads)
-      // 上报要诚实：以前只写「上传文件 README.md · 0.3s」，跳过时看起来像传成功了；
-      // 而且不写实际模式，用户分不清「设置没生效」和「对端拒绝了覆盖」。
-      const names = task.uploads.map((p) => path.basename(p))
-      const uploaded = names.filter((n) => !skipped.includes(n))
-      const modeLabel = { skip: '跳过', overwrite: '覆盖', rename: '改名' }[mode]
-      const lines: string[] = [`覆盖模式：${mode}（${modeLabel}${mode === 'skip' ? '' : `，rz${mode === 'overwrite' ? ' -y' : ' -E'}`}）`]
-      if (uploadError) lines.push(`→ 上传报错：${uploadError}`)
-      if (uploaded.length > 0) lines.push(`已上传：${uploaded.join('、')}`)
-      if (skipped.length > 0) {
-        lines.push(`未上传（对端没接受这次传输）：${skipped.join('、')}`)
-        if (mode === 'skip') {
-          lines.push('→ 远端已存在同名文件，按当前设置跳过。想覆盖就把 bastion.uploadOverwrite 设为 overwrite。')
-        } else {
-          lines.push(
-            `→ 我方发出的是 \`rz${mode === 'overwrite' ? ' -y' : ' -E'}\`（覆盖模式=${mode}），对端没有接受。` +
-              `具体原因看下面的远端输出 —— rz 自己会写「不可写 / 参数不认 / 被打断」，这三种处理方式完全不同。`
-          )
-        }
-      }
-      steps.push({
-        label: skipped.length > 0 && uploaded.length === 0 ? '上传文件（全部未上传）' : '上传文件',
-        command: names.join('、'),
-        output: lines.join('\n'),
-        captured: true,
-        ms: Date.now() - up0
-      })
-    }
-    if (task.script.length > 0) {
-      steps.push(...(await runCommandLines(term, '脚本', task.script, allowPlainSudo)))
-    }
-    // 成功的会话按策略回收（留着只会越堆越多）
-    if (policy === 'closeSuccess' || policy === 'closeAll') {
-      vt.dispose()
-      log(`部署 ${host} 成功，已回收该会话终端`)
-    }
-    return { host, ok: true, ms: Date.now() - t0, steps, direct }
-  } catch (e) {
-    const msg = (e as Error).message
-    log(`部署 ${host} 失败: ${msg}`)
-    // 失败的会话**默认保留** —— 里面就是出错现场（菜单卡在哪、报什么错）。
-    // 关掉它等于把唯一的证据销毁，所以只有显式选了 closeAll 才回收。
-    if (policy === 'closeAll') {
-      vt.dispose()
-      log(`部署 ${host} 失败，按 closeAll 策略回收了会话终端（现场已丢失）`)
-    } else {
-      log(`部署 ${host} 失败，保留会话终端以便查看出错现场：${vt.name}`)
-    }
-    return { host, ok: false, ms: Date.now() - t0, error: msg, steps, direct }
-  }
 }
 
-/** 走堡垒机菜单落到目标机再跑任务 */
-export async function deployToHost(
-  conn: SharedConnection,
-  profile: ConnectionProfile,
-  task: DeployTask,
-  host: string,
-  policy: DeployTerminalPolicy
-): Promise<HostResult> {
-  const t0 = Date.now()
-  let vt: vscode.Terminal | undefined
-  try {
-    const opened = await openSessionToHost(conn, profile, host, task.userChoice, task.assetId)
-    vt = opened.vt
-    return await runTaskOnTerminal(opened.term, profile, task, host, policy, vt, false)
-  } catch (e) {
-    const msg = (e as Error).message
-    log(`部署 ${host} 失败: ${msg}`)
-    if (policy === 'closeAll' && vt) vt.dispose()
-    else if (vt) log(`部署 ${host} 失败，保留会话终端以便查看出错现场：${vt.name}`)
-    return { host, ok: false, ms: Date.now() - t0, error: msg, steps: [] }
-  }
+function sessionKey(profileName: string, host: string): string {
+  return `${profileName}\u0000${host}`
+}
+
+function stagePolicy(stage: DeployStage): DeployTerminalPolicy {
+  // 阶段的 keepTerminal 已在计划里继承任务/顶层；这里再落到全局设置
+  return resolveTerminalPolicy(stage.keepTerminal, getDeployTerminalPolicy()).policy
 }
 
 /**
- * 直连档案：**目标机就是档案自己那台**，所以没有「选目标机」和「选用户」两步。
- *
- * 这是修一个真 bug：以前直连也走 openSessionToHost，于是
- *   1) 干等一个永远不出现的选机菜单（6 秒超时 + 1.2 秒兜底）—— 慢
- *   2) 把档案里的「host」当成目标机 IP 打进已经进去的 shell —— 错
- *   3) 如果 hosts 是空的，total = 0，整个任务**什么都不做**，报告显示 0/0
+ * 在一条已就绪的会话上跑**一个阶段**（preCommand → uploads → script），步骤累加进 steps。
+ * 返回失败原因（undefined = 成功）：
+ *   - 命令没等到结束标记（pending）；
+ *   - 命令退出码非 0（只有能加哨兵的命令才有退出码；sudo -i 这类交互式命令不算）；
+ *   - 上传报错 / 覆盖·改名模式下有文件没传上（按设置 skip 同名不算）。
+ * 连接/菜单/会话层的异常由调用方 catch（同样折算成失败）。
  */
-export async function deployToDirect(
+async function runStageSteps(
+  term: BastionTerminal,
+  stage: DeployStage,
+  allowPlainSudo: boolean,
+  steps: StepResult[]
+): Promise<string | undefined> {
+  if (stage.preCommand.length > 0) {
+    steps.push(...(await runCommandLines(term, '前置命令', stage.preCommand, allowPlainSudo)))
+  }
+  let uploadFailure: string | undefined
+  if (stage.uploads.length > 0) {
+    const up0 = Date.now()
+    const { skipped, mode, error: uploadError } = await term.upload(stage.uploads)
+    // 上报要诚实：以前只写「上传文件 README.md · 0.3s」，跳过时看起来像传成功了；
+    // 而且不写实际模式，用户分不清「设置没生效」和「对端拒绝了覆盖」。
+    const names = stage.uploads.map((p) => path.basename(p))
+    const uploaded = names.filter((n) => !skipped.includes(n))
+    const modeLabel = { skip: '跳过', overwrite: '覆盖', rename: '改名' }[mode]
+    const lines: string[] = [`覆盖模式：${mode}（${modeLabel}${mode === 'skip' ? '' : `，rz${mode === 'overwrite' ? ' -y' : ' -E'}`}）`]
+    if (uploadError) lines.push(`→ 上传报错：${uploadError}`)
+    if (uploaded.length > 0) lines.push(`已上传：${uploaded.join('、')}`)
+    if (skipped.length > 0) {
+      lines.push(`未上传（对端没接受这次传输）：${skipped.join('、')}`)
+      if (mode === 'skip') {
+        lines.push('→ 远端已存在同名文件，按当前设置跳过。想覆盖就把 bastion.uploadOverwrite 设为 overwrite。')
+      } else {
+        lines.push(
+          `→ 我方发出的是 \`rz${mode === 'overwrite' ? ' -y' : ' -E'}\`（覆盖模式=${mode}），对端没有接受。` +
+            `具体原因看下面的远端输出 —— rz 自己会写「不可写 / 参数不认 / 被打断」，这三种处理方式完全不同。`
+        )
+      }
+    }
+    uploadFailure = judgeUploadFailure({ uploads: stage.uploads.length, uploaded, skipped, mode, error: uploadError })
+    steps.push({
+      label: skipped.length > 0 && uploaded.length === 0 ? '上传文件（全部未上传）' : '上传文件',
+      command: names.join('、'),
+      output: lines.join('\n'),
+      captured: true,
+      ms: Date.now() - up0
+    })
+  }
+  if (stage.script.length > 0) {
+    steps.push(...(await runCommandLines(term, '脚本', stage.script, allowPlainSudo)))
+  }
+  const judge = judgeDeployFailure(steps, uploadFailure)
+  return judge.failed ? judge.reasons.join('；') : undefined
+}
+
+/**
+ * 开一条阶段的会话（堡垒机：过菜单选机/选用户；直连：直接开并等 shell 提示符）。
+ * 复用逻辑在调用方：已经在 sessions 里且活着就不重开（同一 (档案, 主机) 跨阶段保留 cd/sudo -i 状态）。
+ */
+async function openStageSession(
   conn: SharedConnection,
   profile: ConnectionProfile,
-  task: DeployTask,
-  policy: DeployTerminalPolicy
-): Promise<HostResult> {
-  const host = profile.host
-  const t0 = Date.now()
-  let vt: vscode.Terminal | undefined
-  try {
+  stage: DeployStage,
+  host: string
+): Promise<StageSession> {
+  if (profile.mode === 'direct') {
+    // 直连档案：目标机就是档案自己那台（host 在这里就是 profile.host，忽略阶段 hosts）
     const opened = openTerminal(conn, profile, `${profile.username}@${profile.host}`)
-    vt = opened.vt
     opened.vt.show()
-    // 直连没有菜单，但 shell 提示符要等一下才出来。
-    // 用和菜单导航同一套「等屏幕静止 → 读整屏 → 匹配」的办法：
-    // 以前是在数据流里等正则，会被 TCP 分块的转义序列坑到（见 terminal.ts 的说明）。
+    // 直连没有菜单，但 shell 提示符要等一下才出来（和旧 deployToDirect 一致）
     const hints = resolveMenuHints((k) => vscode.workspace.getConfiguration('bastion').get(`menuHints.${k}`))
     const mark = opened.term.markOutput()
     await opened.term.settleScreen(mark, { firstMs: SHELL_STEP.timeoutMs, quietMs: 700, maxMs: SHELL_STEP.timeoutMs + 4000 })
     if (!detectPrompt(opened.term.readSince(mark, 20), 'shellPrompt', hints)) await sleep(800)
-    return await runTaskOnTerminal(opened.term, profile, task, host, policy, vt, true)
-  } catch (e) {
-    const msg = (e as Error).message
-    log(`直连部署 ${host} 失败: ${msg}`)
-    if (policy === 'closeAll' && vt) vt.dispose()
-    else if (vt) log(`直连部署 ${host} 失败，保留会话终端：${vt.name}`)
-    return { host, ok: false, ms: Date.now() - t0, error: msg, steps: [], direct: true }
+    return { term: opened.term, vt: opened.vt, profile, direct: true }
   }
+  const opened = await openSessionToHost(conn, profile, host, stage.userChoice, stage.assetId)
+  return { term: opened.term, vt: opened.vt, profile, direct: false }
 }
 
 /** 批量连接：选档案 + 主机列表，一次性开多个会话（过堡垒机菜单选机/选用户） */
@@ -373,79 +363,256 @@ export async function batchConnect(): Promise<void> {
 }
 
 /**
- * 跑一个部署任务，逐台推进并实时显示进度，最后汇总成报告。
- * 单台失败不再中断整个任务（旧行为是一台失败就弹错继续跑，但没有汇总，事后不知道哪台挂了）。
+ * 跑一个部署任务（支持多阶段 / 跨档案 / 引用任务），逐台推进并实时显示进度，最后汇总成报告。
  *
- * 目标机列表按档案模式决定：
- * - 直连档案：**目标机就是档案自己那台**，忽略 hosts（它是给堡垒机模式用的），只跑一台，
- *   而且跳过选机/选用户两步。
- * - 堡垒机档案：逐台过菜单落到目标机。
+ * 执行模型（0.4.22+）：
+ *   - 任务先**展开成阶段列表**（`stages` / `{ task: "..." }` 引用 / 旧单阶段任务 = 1 个隐式阶段）；
+ *     **开跑前先校验所有阶段**（档案存在、堡垒机阶段有目标机、引用无环…），有错一次性报出来，不开跑；
+ *   - 目标机：直连档案 = 档案自己那台（忽略阶段 hosts，跳过选机/选用户）；堡垒机档案 = 阶段 hosts，逐台过菜单；
+ *   - 阶段间严格按顺序；阶段内逐台主机；同一 `(档案, 主机)` 跨阶段**复用会话**（保留 cd / sudo -i 状态）；
+ *   - **某阶段有失败默认拦后续阶段**（后面全部标「未执行」）；阶段的 `continueOnError: true` 才继续；
+ *   - 失败判定：连接/菜单/会话异常、命令没等到结束标记、**命令退出码非 0**、上传报错/拒收；
+ *   - 停止：沿用「跑完当前这台再停」；剩下的主机 + 后续阶段标未执行；被引用任务的停止按钮会传到父任务。
+ *   - 单台失败不中断本阶段其余主机（旧行为）；本阶段全部跑完后才决定是否拦后续阶段。
  */
 export async function runDeployTaskCore(
   task: DeployTask,
   opts: { label?: string; openReport?: boolean; onlyHosts?: string[] } = {}
 ): Promise<DeployRun> {
-  const profile = resolveProfile(getProfiles(ctx), task.profileId)
-  if (!profile) {
-    vscode.window.showErrorMessage(`找不到连接档案「${task.profileId}」`)
-    return { task, results: [], ms: 0 }
-  }
+  // ── 1) 展开阶段计划（stages / 引用 / 旧写法兼容） ──
+  const profiles = getProfiles(ctx)
+  const listed = listDeployTasks(ctx)
+  const allTasks = [...listed.filter((t) => t.id !== task.id), task]
+  const plan = buildDeployPlan(task, allTasks)
+  const errors = [...plan.errors]
+  for (const w of plan.warnings) log(`部署任务「${task.name}」提示：${w}`)
 
-  const direct = profile.mode === 'direct'
-  const allHosts = direct ? [profile.host] : task.hosts
-  // 只要其中几台（报告面板的「重跑这台」）—— 顺序仍按任务里的顺序
-  const hosts = opts.onlyHosts ? allHosts.filter((h) => opts.onlyHosts!.includes(h)) : allHosts
-  if (hosts.length === 0) {
-    // 以前这里会静默空跑（total = 0，报告 0/0），看起来像「跑了但什么都没发生」
-    const msg = `部署任务「${task.name}」没有目标机：档案「${profile.name}」是${direct ? '直连' : '堡垒机'}模式，请在任务 JSON 的 hosts 里填目标机 IP`
+  // ── 2) 解析每个阶段的档案 & 目标机（**先校验全部阶段**：别跑到第 2 阶段才发现档案名写错） ──
+  interface ResolvedStage {
+    stage: DeployStage
+    profile: ConnectionProfile
+    targets: string[]
+  }
+  let resolved: ResolvedStage[] = []
+  for (const stage of plan.stages) {
+    const profile = resolveProfile(profiles, stage.profileId)
+    if (!profile) {
+      errors.push(`阶段 ${stage.no}「${stage.name}」：找不到连接档案「${stage.profileId}」`)
+      continue
+    }
+    const targets = stageTargets(stage, profile)
+    if (targets.length === 0) {
+      errors.push(`阶段 ${stage.no}「${stage.name}」没有目标机：档案「${profile.name}」是堡垒机模式，请在阶段 hosts 里填目标机 IP`)
+      continue
+    }
+    resolved.push({ stage, profile, targets })
+  }
+  // 「重跑这台」（报告面板）：只保留目标机里含该主机的阶段（直连档案看档案自己的 host）
+  if (errors.length === 0 && opts.onlyHosts && opts.onlyHosts.length > 0) {
+    const filtered = filterPlanForHosts(plan.stages, (id) => resolveProfile(profiles, id), opts.onlyHosts)
+    const next: ResolvedStage[] = []
+    for (const f of filtered) {
+      if (f.targets.length === 0) continue
+      const profile = resolveProfile(profiles, f.stage.profileId)
+      if (profile) next.push({ stage: f.stage, profile, targets: f.targets })
+    }
+    resolved = next
+    if (resolved.length === 0) {
+      errors.push(`要重跑的主机（${opts.onlyHosts.join('、')}）不在这个任务的任何阶段目标里`)
+    }
+  }
+  if (errors.length > 0) {
+    const msg = `部署任务「${task.name}」配置有误：\n${errors.map((e) => `· ${e}`).join('\n')}`
     log(msg)
-    vscode.window.showErrorMessage(msg)
+    void vscode.window.showErrorMessage(msg)
     return { task, results: [], ms: 0 }
   }
 
-  // 同一个任务不许并发跑两次（后一次会覆盖前一次的运行时状态）
+  // ── 3) 单飞锁：自己 / 被引用的任务都不能正在跑 ──
   if (isDeployRunning(task.id)) {
     vscode.window.showWarningMessage(`部署任务「${task.name}」正在执行中`)
     return { task, results: [], ms: 0 }
   }
+  const refIds = plan.referenced.map((r) => r.id).filter((id) => id !== task.id)
+  for (const r of plan.referenced) {
+    if (r.id !== task.id && isDeployRunning(r.id)) {
+      const msg = `被引用的任务「${r.name}」正在运行中 —— 不能同时被「${task.name}」调用`
+      log(msg)
+      vscode.window.showWarningMessage(msg)
+      return { task, results: [], ms: 0 }
+    }
+  }
 
-  // 高危操作先确认（preCommand / script 里可能藏着 rm -rf / 之类）
-  if (!(await confirmDangerousDeploy(task))) {
+  // ── 4) 高危确认（覆盖所有阶段的 preCommand / script） ──
+  if (!(await confirmDangerousDeploy(task, plan))) {
     log(`部署任务「${task.name}」被用户取消（高危操作未确认）`)
     return { task, results: [], ms: 0 }
   }
 
-  const conn = await ensureConnection(profile)
-  if (!conn) return { task, results: [], ms: 0 }
-
   const prefix = opts.label ? `${opts.label} ` : ''
   const t0 = Date.now()
   const results: HostResult[] = []
-  // 任务里写了 keepTerminal 就以任务为准，没写才跟随全局设置
-  const policy = policyForTask(task)
-  const state = registerDeploy(task.id, task.name, hosts.length)
+  const totalTargets = resolved.reduce((a, r) => a + r.targets.length, 0)
+  const unit = plan.staged ? '项' : '台'
+  const state = registerDeploy(task.id, task.name, totalTargets)
+  // 被引用任务挂到同一份运行状态：树里显示运行中；点它的 ■ 停止 → 置同一个 abort → 父任务在下一台前停（停止传播）
+  for (const id of refIds) aliasDeploy(id, state)
   deployProvider?.refresh()
 
-  try {
-    for (let i = 0; i < hosts.length; i++) {
-      // 停止检查放在**每台开始之前**：中途硬中断会把目标机留在半执行状态，比多等一台危险
-      if (state.abort) {
-        log(`部署任务「${task.name}」已停止：剩余 ${hosts.length - i} 台未执行`)
-        for (let k = i; k < hosts.length; k++) {
-          results.push({ host: hosts[k], ok: false, ms: 0, error: '用户手动停止，未执行', skipped: true, direct })
+  // 同一 (档案, 主机) 跨阶段复用会话：算出每个 key 最后一次出现的阶段（到那时才按策略回收终端）
+  const lastUse = new Map<string, number>()
+  for (let si = 0; si < resolved.length; si++) {
+    for (const host of resolved[si].targets) lastUse.set(sessionKey(resolved[si].profile.name, host), si)
+  }
+  const sessions = new Map<string, StageSession>()
+
+  // 把还没跑的目标记成 skipped（计入总数）：用户停止 / 上一阶段失败
+  const skipTargets = (fromStage: number, fromHost: number, reason: string): void => {
+    for (let s = fromStage; s < resolved.length; s++) {
+      const r = resolved[s]
+      for (let h = s === fromStage ? fromHost : 0; h < r.targets.length; h++) {
+        results.push({
+          host: r.targets[h],
+          ok: false,
+          ms: 0,
+          error: reason,
+          skipped: true,
+          direct: r.profile.mode === 'direct',
+          stageIndex: s,
+          profileId: r.profile.name
+        })
+      }
+    }
+  }
+
+  const closeSession = (key: string, sess: StageSession): void => {
+    sessions.delete(key)
+    try {
+      sess.vt.dispose()
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /** 阶段内一台主机：开/复用会话 → 跑阶段步骤 → 按策略处理终端 */
+  const runHostStage = async (si: number, host: string, conn: SharedConnection): Promise<HostResult> => {
+    const { stage, profile } = resolved[si]
+    const direct = profile.mode === 'direct'
+    const key = sessionKey(profile.name, host)
+    const t0h = Date.now()
+    const base: HostResult = { host, ok: false, ms: 0, direct, stageIndex: si, profileId: profile.name }
+    const policy = stagePolicy(stage)
+    const steps: StepResult[] = []
+    let sess = sessions.get(key)
+    try {
+      if (!sess || sess.term.isClosed || !terminals.has(sess.vt)) {
+        // 没有可复用的会话（第一次出现 / 之前被关掉了 / 连接断了）→ 新开
+        sess = await openStageSession(conn, profile, stage, host)
+        sessions.set(key, sess)
+      }
+      const allowPlainSudo = resolvePrivilege(getHabits(), profile.name) === 'sudo'
+      const failure = await runStageSteps(sess.term, stage, allowPlainSudo, steps)
+      const ok = failure === undefined
+      const res: HostResult = { ...base, ok, ms: Date.now() - t0h, steps, error: failure }
+
+      // 终端收尾：
+      //   - 这台在后续阶段还会出现 → 先留着复用（closeAll 且失败除外）；
+      //   - 最后一次出现 → 与旧行为一致：成功按 closeSuccess/closeAll 回收；失败只有 closeAll 才回收（默认保留现场）。
+      const isLast = lastUse.get(key) === si
+      if (isLast) {
+        if (ok) {
+          if (policy === 'closeSuccess' || policy === 'closeAll') {
+            closeSession(key, sess)
+            log(`部署 ${host} 成功，已回收该会话终端`)
+          }
+        } else if (policy === 'closeAll') {
+          closeSession(key, sess)
+          log(`部署 ${host} 失败，按 closeAll 策略回收了会话终端（现场已丢失）`)
+        } else {
+          log(`部署 ${host} 失败，保留会话终端以便查看出错现场：${sess.vt.name}`)
         }
+      } else if (!ok && policy === 'closeAll') {
+        closeSession(key, sess)
+        log(`部署 ${host} 阶段 ${si + 1} 失败，按 closeAll 策略回收会话终端（后面阶段若再连到它会重开）`)
+      }
+      return res
+    } catch (e) {
+      const msg = (e as Error).message
+      log(`部署 ${host} 失败: ${msg}`)
+      const policyC = stagePolicy(stage)
+      if (sess) {
+        if (policyC === 'closeAll') {
+          closeSession(key, sess)
+          log(`部署 ${host} 失败，按 closeAll 策略回收了会话终端（现场已丢失）`)
+        } else {
+          log(`部署 ${host} 失败，保留会话终端以便查看出错现场：${sess.vt.name}`)
+        }
+      }
+      return { ...base, ok: false, ms: Date.now() - t0h, error: msg, steps }
+    }
+  }
+
+  let stoppedByUser = false
+  try {
+    outer: for (let si = 0; si < resolved.length; si++) {
+      const { stage, profile, targets } = resolved[si]
+      const direct = profile.mode === 'direct'
+      log(
+        `阶段 ${si + 1}/${resolved.length}「${stage.name}」：档案 ${profile.name}（${direct ? '直连' : '堡垒机'}）· ${targets.length} 台`
+      )
+      let conn: SharedConnection | undefined
+      let connTried = false
+      for (let hi = 0; hi < targets.length; hi++) {
+        if (state.abort) {
+          log(
+            `部署任务「${task.name}」已停止：阶段 ${si + 1} 还剩 ${targets.length - hi} 台、后续 ${resolved.length - si - 1} 个阶段未执行`
+          )
+          skipTargets(si, hi, '用户手动停止，未执行')
+          stoppedByUser = true
+          break outer
+        }
+        if (!connTried) {
+          connTried = true
+          // 同一档案的连接在池子里复用：同档案多阶段不会重复 MFA；不同档案各自登录一次
+          conn = await ensureConnection(profile)
+        }
+        const host = targets[hi]
+        const doneBefore = results.filter((r) => !r.skipped).length
+        state.done = doneBefore
+        setSlot('deploy', {
+          text:
+            resolved.length > 1
+              ? `$(sync~spin) ${prefix}部署 ${doneBefore + 1}/${totalTargets} · 阶段 ${si + 1}/${resolved.length}`
+              : `$(sync~spin) ${prefix}${direct ? '直连' : '部署'} ${doneBefore + 1}/${totalTargets}`,
+          tooltip:
+            `${task.name}\n阶段 ${si + 1}/${resolved.length}「${stage.name}」· 档案 ${profile.name}\n正在：${host}\n` +
+            `已完成 ${results.filter((r) => r.ok).length} ${unit}成功、${results.filter((r) => !r.ok).length} ${unit}失败\n（命令面板搜「停止部署任务」可中断）`
+        })
+        if (!conn) {
+          // 拿不到连接（取消密码/口令输入、授权弹窗被取消）→ 本阶段整阶段失败；默认拦后续
+          const msg = `没有获取到档案「${profile.name}」的连接（可能取消了密码/口令输入）`
+          log(`部署 ${host} 失败: ${msg}`)
+          for (let k = hi; k < targets.length; k++) {
+            results.push({ host: targets[k], ok: false, ms: 0, error: msg, direct, stageIndex: si, profileId: profile.name })
+          }
+          break
+        }
+        results.push(await runHostStage(si, host, conn))
+        state.done = results.filter((r) => !r.skipped).length
+      }
+      // 阶段失败 → 默认拦后续阶段；阶段 continueOnError=true 才继续
+      const stageResults = results.filter((r) => r.stageIndex === si && !r.skipped)
+      const failed = stageResults.some((r) => !r.ok)
+      if (shouldStopAfterStage(failed, stage.continueOnError)) {
+        const reason = `上一阶段（阶段 ${si + 1}「${stage.name}」）失败，未执行`
+        log(`部署任务「${task.name}」：${reason}`)
+        if (si + 1 < resolved.length) skipTargets(si + 1, 0, reason)
         break
       }
-      const host = hosts[i]
-      state.done = i
-      setSlot('deploy', {
-        text: `$(sync~spin) ${prefix}${direct ? '直连' : '部署'} ${i + 1}/${hosts.length}`,
-        tooltip: `${task.name}\n正在：${host}\n已完成 ${results.filter((r) => r.ok).length} 台成功、${results.filter((r) => !r.ok).length} 台失败\n（命令面板搜「停止部署任务」可中断）`
-      })
-      results.push(direct ? await deployToDirect(conn, profile, task, policy) : await deployToHost(conn, profile, task, host, policy))
     }
   } finally {
     unregisterDeploy(task.id)
+    for (const id of refIds) unregisterDeploy(id)
     deployProvider?.refresh()
   }
 
@@ -453,12 +620,15 @@ export async function runDeployTaskCore(
   const okCount = results.filter((r) => r.ok).length
   const skipped = results.filter((r) => r.skipped).length
   const failed = results.length - okCount - skipped
+  const allDirect = resolved.every((r) => r.profile.mode === 'direct')
   if (failed === 0 && skipped === 0) {
     flashSlot(
       'deploy',
       {
         text: `$(check) ${prefix}部署完成 ${okCount}/${results.length}`,
-        tooltip: `${task.name}\n总耗时 ${fmtDuration(ms)}${direct ? '\n（直连模式，已跳过选机/选用户）' : ''}`
+        tooltip:
+          `${task.name}\n${plan.staged ? `${resolved.length} 个阶段 · ` : ''}总耗时 ${fmtDuration(ms)}` +
+          (allDirect ? '\n（直连模式，已跳过选机/选用户）' : '')
       },
       6000
     )
@@ -466,10 +636,10 @@ export async function runDeployTaskCore(
     flashSlot(
       'deploy',
       {
-        text: `$(warning) ${prefix}部署 ${okCount}/${results.length}${skipped ? '（已停止）' : ''}`,
+        text: `$(warning) ${prefix}部署 ${okCount}/${results.length}${skipped ? (stoppedByUser ? '（已停止）' : '（后续阶段未执行）') : ''}`,
         tooltip:
-          `${task.name}\n失败 ${failed} 台` +
-          (skipped ? `、未执行 ${skipped} 台` : '') +
+          `${task.name}\n失败 ${failed} ${unit}` +
+          (skipped ? `、未执行 ${skipped} ${unit}` : '') +
           `：\n${results.filter((r) => !r.ok).map((r) => `  ${r.host}：${r.error}`).join('\n')}`,
         backgroundColor: new vscode.ThemeColor('statusBarItem.warningBackground')
       },
@@ -478,35 +648,53 @@ export async function runDeployTaskCore(
   }
 
   // 策略为 ask：跑完让用户决定窗口留不留（报告里已经有命令输出了，但有人就是想自己去翻）
-  if (policy === 'ask') await askKeepTerminals(results)
+  if (resolved.some((r) => stagePolicy(r.stage) === 'ask')) await askKeepTerminals(results, sessions, unit)
 
-  const run: DeployRun = { task, results, ms }
+  const run: DeployRun = {
+    task,
+    results,
+    ms,
+    ...(plan.staged
+      ? {
+          stages: resolved.map((r) => ({
+            name: r.stage.name,
+            profileId: r.profile.name,
+            direct: r.profile.mode === 'direct',
+            fromTask: r.stage.sourceTaskName,
+            uploads: r.stage.uploads
+          }))
+        }
+      : {})
+  }
   if (opts.openReport !== false) await finishDeployReport([run])
   return run
 }
 
 /** 问一次要不要保留窗口，不保留就关掉成功的那些（失败的永远保留） */
-async function askKeepTerminals(results: HostResult[]): Promise<void> {
-  const okHosts = results.filter((r) => r.ok).map((r) => r.host)
-  if (okHosts.length === 0) return
+async function askKeepTerminals(results: HostResult[], sessions: Map<string, StageSession>, unit: string): Promise<void> {
+  // 只问成功且终端还开着的（按 (档案, 主机) 精确匹配 —— 跨档案时同一个 IP 可能有两个会话）
+  const okKeys = new Set(results.filter((r) => r.ok && r.profileId).map((r) => sessionKey(r.profileId!, r.host)))
+  const okEntries = [...sessions.entries()].filter(([k, s]) => okKeys.has(k) && !s.term.isClosed)
+  if (okEntries.length === 0) return
   const pick = await vscode.window.showInformationMessage(
-    `部署结束。要保留这 ${okHosts.length} 台机器的会话窗口吗？（报告里已记录每条命令的输出）`,
+    `部署结束。要保留这 ${okEntries.length} 台机器的会话窗口吗？（报告里已记录每条命令的输出）`,
     { modal: true },
     '保留窗口',
     '关掉窗口'
   )
   if (pick !== '关掉窗口') {
-    log(`按用户选择保留 ${okHosts.length} 个会话窗口`)
+    log(`按用户选择保留 ${okEntries.length} 个会话窗口`)
     return
   }
-  let closed = 0
-  for (const [vt, term] of terminals) {
-    if (term.profile?.name && okHosts.includes(term.profile.host)) {
-      vt.dispose()
-      closed++
+  for (const [k, sess] of okEntries) {
+    sessions.delete(k)
+    try {
+      sess.vt.dispose()
+    } catch {
+      /* ignore */
     }
   }
-  log(`按用户选择关掉 ${closed} 个会话窗口`)
+  log(`按用户选择关掉 ${okEntries.length} 个会话窗口（${unit}）`)
 }
 
 /** 把报告写到扩展目录（不混进用户项目），返回文件路径 */
@@ -532,6 +720,8 @@ interface LastReport {
   okCount: number
   total: number
   at: number
+  /** 计数单位：旧任务「台」；多阶段任务按「阶段 × 主机」算「项」 */
+  unit: '台' | '项'
 }
 let lastReport: LastReport | null = null
 
@@ -627,6 +817,7 @@ export async function restoreLastReport(context: vscode.ExtensionContext): Promi
       okCount?: number
       total?: number
       at?: number
+      unit?: string
     }
     lastReportPaths = { md: info.md, json: info.json }
     lastReport = {
@@ -634,7 +825,8 @@ export async function restoreLastReport(context: vscode.ExtensionContext): Promi
       name: info.name ?? '部署',
       okCount: info.okCount ?? 0,
       total: info.total ?? 0,
-      at: info.at ?? 0
+      at: info.at ?? 0,
+      unit: info.unit === '项' ? '项' : '台'
     }
     if (info.json && fs.existsSync(info.json)) {
       // ⚠️ 这份 sidecar 里装着**每条命令、每台机器的输出**，几 MB 很正常。
@@ -661,15 +853,17 @@ export async function restoreLastReport(context: vscode.ExtensionContext): Promi
 export async function finishDeployReport(runs: DeployRun[]): Promise<void> {
   if (runs.length === 0 || runs.every((r) => r.results.length === 0)) return
   const { markdown, okCount, total } = renderDeployReport(runs)
+  // 计数单位：旧任务「台」；多阶段任务按「阶段 × 主机」算「项」
+  const unit: '台' | '项' = runs.some((r) => (r.stages?.length ?? 0) > 0) ? '项' : '台'
   let file: vscode.Uri
   try {
     file = await writeDeployReport(markdown, runs.length === 1 ? runs[0].task.name || 'task' : 'batch')
   } catch (e) {
     log(`写部署报告失败: ${(e as Error).message}`)
-    vscode.window.showWarningMessage(`部署结束（${okCount}/${total} 成功），但报告写入失败：${(e as Error).message}`)
+    vscode.window.showWarningMessage(`部署结束（${okCount}/${total} ${unit}成功），但报告写入失败：${(e as Error).message}`)
     return
   }
-  lastReport = { uri: file, name: runs.map((r) => r.task.name).join('、'), okCount, total, at: Date.now() }
+  lastReport = { uri: file, name: runs.map((r) => r.task.name).join('、'), okCount, total, at: Date.now(), unit }
   // 结构化副本（.json）：面板重启后还能打开；再落一个指针文件指向这两份
   try {
     const paths = sidecarPaths(file.fsPath)
@@ -683,7 +877,7 @@ export async function finishDeployReport(runs: DeployRun[]): Promise<void> {
     const ptr = vscode.Uri.joinPath(ctx.globalStorageUri, 'reports', 'last.json')
     fs.writeFileSync(
       ptr.fsPath,
-      JSON.stringify({ md: paths.md, json: paths.json, name: lastReport.name, okCount, total, at: lastReport.at }, null, 2),
+      JSON.stringify({ md: paths.md, json: paths.json, name: lastReport.name, okCount, total, at: lastReport.at, unit }, null, 2),
       'utf8'
     )
   } catch (e) {
@@ -697,7 +891,7 @@ export async function finishDeployReport(runs: DeployRun[]): Promise<void> {
 
   if (okCount === total) {
     const pick = await vscode.window.showInformationMessage(
-      `部署完成：${okCount}/${total} 台成功`,
+      `部署完成：${okCount}/${total} ${unit}成功`,
       '打开报告',
       '保留窗口'
     )
@@ -705,7 +899,7 @@ export async function finishDeployReport(runs: DeployRun[]): Promise<void> {
   } else {
     // 有失败时给「发给 AI」：报告里每条命令的输出都在，正好让 AI 直接分析失败原因
     const pick = await vscode.window.showWarningMessage(
-      `部署结束：${okCount}/${total} 台成功，${total - okCount} 台失败（已打开报告）`,
+      `部署结束：${okCount}/${total} ${unit}成功，${total - okCount} ${unit}失败（已打开报告）`,
       '发给 AI 分析'
     )
     await openLastDeployReport()
@@ -738,7 +932,7 @@ export async function sendLastReportToAI(): Promise<void> {
   }
   await sendTextToAIChat(
     text,
-    `以下是我刚才那次部署的报告（${lastReport.name}，${lastReport.okCount}/${lastReport.total} 台成功）。` +
+    `以下是我刚才那次部署的报告（${lastReport.name}，${lastReport.okCount}/${lastReport.total} ${lastReport.unit}成功）。` +
       `请帮我分析失败原因，并给出下一步该怎么排查：`
   )
 }
@@ -762,7 +956,10 @@ export function stopDeployTask(item?: DeployTaskItem): void {
     vscode.window.showInformationMessage(`任务「${task.name}」当前没有在运行`)
     return
   }
-  vscode.window.setStatusBarMessage(`$(debug-stop) 正在停止「${task.name}」（跑完当前这台后停下）`, 5000)
+  // 被引用任务与父任务共享运行状态：点被引用任务的 ■ 时，提示里说清实际在停的是哪个任务
+  const running = getRunningDeploy(task.id)
+  const shown = running?.taskName && running.taskName !== task.name ? `${running.taskName}（含引用的「${task.name}」）` : task.name
+  vscode.window.setStatusBarMessage(`$(debug-stop) 正在停止「${shown}」（跑完当前这台后停下）`, 5000)
 }
 
 /** 批量执行：勾选多个任务逐个跑，最后出一份合并报告 */
@@ -835,24 +1032,29 @@ export async function addFileToDeployTask(uri?: vscode.Uri): Promise<void> {
   if (!pick) return
   try {
     const text = fs.readFileSync(pick.task.uri.fsPath, 'utf8')
-    const errors: ParseError[] = []
-    const raw = parseJsonc(text, errors, { allowTrailingComma: true }) as Record<string, unknown>
-    if (errors.length > 0) {
-      vscode.window.showErrorMessage('任务文件 JSON 有语法错误，请先修正后再试')
+    let target = addUploadToTaskText(text, uri.fsPath)
+    if (target.ok && target.choices) {
+      // 多阶段任务：问加到哪个内联阶段（引用阶段不能加，去被引用的任务里加）
+      const stagePick = await vscode.window.showQuickPick(
+        target.choices.map((c) => ({ label: c.label, description: c.description, index: c.index })),
+        { placeHolder: `加到「${pick.task.name}」的哪个阶段？` }
+      )
+      if (!stagePick) return
+      target = addUploadToTaskText(text, uri.fsPath, stagePick.index)
+    }
+    if (!target.ok || target.text === undefined) {
+      vscode.window.showErrorMessage(target.error ?? '修改任务文件失败')
       return
     }
-    const uploads = Array.isArray(raw.uploads) ? raw.uploads : []
-    const newUploads = uploads.includes(uri.fsPath) ? uploads : [...uploads, uri.fsPath]
     // 用 jsonc-parser 的 modify/applyEdits 只改 uploads，保留文件里的中文注释和格式
-    const edits = modify(text, ['uploads'], newUploads, { formattingOptions: { insertSpaces: true, tabSize: 2 } })
-    fs.writeFileSync(pick.task.uri.fsPath, applyEdits(text, edits), 'utf8')
+    fs.writeFileSync(pick.task.uri.fsPath, target.text, 'utf8')
+    deployProvider.refresh()
+    const base = uri.fsPath.split(/[\\/]/).pop() ?? uri.fsPath
+    vscode.window.showInformationMessage(`已把 ${base} 加入任务「${pick.task.name}」的 ${target.target}`)
   } catch (e) {
     vscode.window.showErrorMessage(`修改任务文件失败: ${(e as Error).message}`)
     return
   }
-  deployProvider.refresh()
-  const base = uri.fsPath.split(/[\\/]/).pop() ?? uri.fsPath
-  vscode.window.showInformationMessage(`已把 ${base} 加入任务「${pick.task.name}」`)
 }
 
 // ---- 快捷命令 ----

@@ -24,12 +24,18 @@ export interface ReportHostView {
   error?: string
   direct?: boolean
   skipped?: boolean
+  /** 多阶段任务（0.4.22+）：这一项属于哪个阶段 / 该阶段档案；旧任务不写 */
+  stageNo?: number
+  stageName?: string
+  stageCount?: number
+  profileId?: string
   steps: Array<{
     label: string
     command: string
     output: string
     captured: boolean
     pending?: boolean
+    exitCode?: number
     ms: number
   }>
 }
@@ -52,9 +58,12 @@ export function toReportView(runs: DeployRun[], taskUri?: string): ReportView {
   let okCount = 0
   let total = 0
   for (const run of runs) {
+    const stages = run.stages ?? []
     for (const r of run.results) {
       total++
       if (r.ok) okCount++
+      const st = r.stageIndex !== undefined ? stages[r.stageIndex] : undefined
+      const stageNo = r.stageIndex !== undefined && st ? r.stageIndex + 1 : undefined
       hosts.push({
         host: r.host,
         ok: r.ok,
@@ -62,12 +71,17 @@ export function toReportView(runs: DeployRun[], taskUri?: string): ReportView {
         error: r.error,
         direct: r.direct,
         skipped: r.skipped,
+        stageNo,
+        stageName: st?.name,
+        stageCount: stageNo !== undefined ? stages.length : undefined,
+        profileId: r.profileId ?? (st ? st.profileId : undefined),
         steps: (r.steps ?? []).map((s) => ({
           label: s.label,
           command: s.command,
           output: s.output,
           captured: s.captured,
           pending: s.pending,
+          exitCode: s.exitCode,
           ms: s.ms
         }))
       })
@@ -143,29 +157,39 @@ function esc(s) {
 }
 
 function renderHost(h) {
-  const mark = h.skipped ? '⏹ 未执行（已停止）' : h.ok ? '✅ 成功' : '❌ 失败';
+  const mark = h.skipped
+    ? (h.error && h.error.indexOf('上一阶段') >= 0 ? '⏹ 未执行（上一阶段失败）' : '⏹ 未执行（已停止）')
+    : h.ok ? '✅ 成功' : '❌ 失败';
   const cls = h.skipped ? 'skip' : h.ok ? 'ok' : 'bad';
   const steps = h.steps.map(function (s) {
     const out = String(s.output || '').trim();
+    const badRc = (typeof s.exitCode === 'number' && s.exitCode !== 0);
+    const rc = badRc ? ' · 退出码 ' + s.exitCode : '';
     let inner = '';
+    if (badRc) {
+      inner += '<div class="warn">⚠️ 命令退出码为 ' + s.exitCode + ' —— 这一步失败了；这一台按失败处理（默认会拦后续阶段）</div>';
+    }
     if (!s.captured) {
-      inner = '<div class="note">交互式 / 后台命令，输出无法可靠捕获</div>';
+      inner += '<div class="note">交互式 / 后台命令，输出无法可靠捕获</div>';
     } else if (s.pending) {
-      inner = '<div class="warn">⚠️ 没等到这条命令的结束标记 —— 它很可能没有真正执行</div>' +
+      inner += '<div class="warn">⚠️ 没等到这条命令的结束标记 —— 它很可能没有真正执行</div>' +
               (out ? '<pre>' + esc(out) + '</pre>' : '');
     } else if (out) {
-      inner = '<pre>' + esc(out) + '</pre>';
-    } else {
-      inner = '<div class="note">（无输出）</div>';
+      inner += '<pre>' + esc(out) + '</pre>';
+    } else if (!badRc) {
+      inner += '<div class="note">（无输出）</div>';
     }
     return '<div class="step"><span class="cmd">' + esc(s.command) + '</span>' +
-      ' <span class="sub">' + esc(s.label) + ' · ' + (s.ms / 1000).toFixed(1) + 's</span>' + inner + '</div>';
+      ' <span class="sub">' + esc(s.label) + ' · ' + (s.ms / 1000).toFixed(1) + 's' + rc + '</span>' + inner + '</div>';
   }).join('');
   const err = h.error ? '<div class="fail">失败原因：' + esc(h.error) + '</div>' : '';
   const tag = h.direct ? ' · 直连' : '';
+  const stageTag = h.stageName
+    ? '<span class="sub">阶段 ' + h.stageNo + '/' + h.stageCount + ' ' + esc(h.stageName) + (h.profileId ? '（档案 ' + esc(h.profileId) + '）' : '') + '</span>'
+    : '';
   return '<div class="card' + (h.ok ? '' : ' open') + '">' +
     '<div class="hd" data-toggle><span class="' + cls + '">' + mark + '</span>' +
-    '<span class="host">' + esc(h.host) + '</span>' +
+    '<span class="host">' + esc(h.host) + '</span>' + stageTag +
     '<span class="meta">' + (h.ms / 1000).toFixed(1) + 's' + tag + '</span></div>' +
     '<div class="body">' + err + steps +
     '<div><button data-rerun="' + esc(h.host) + '">重跑这台</button>' +

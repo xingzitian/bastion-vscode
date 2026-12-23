@@ -258,3 +258,97 @@ test('capForAi：还要告诉调用方「漏了多少」—— 用户也该知�
   assert.equal(r.omitted, 10000, '这就是要弹给用户看的数字')
   assert.equal(capTextForAi(long), r.text, '两个入口必须给出同一份文本（不能各截一份）')
 })
+
+// ── 多阶段 / 跨档案任务（0.4.22） ────────────────────────────────────────────
+
+function stagedRun(): DeployRun {
+  return {
+    task: task({ name: '换主库', profileId: '', hosts: [] }),
+    ms: 5000,
+    stages: [
+      { name: 'A 上准备', profileId: 'A机', direct: true },
+      { name: 'B 上切换', profileId: 'B机', direct: false, fromTask: '备份 A', uploads: ['D:/work/b.txt'] },
+      { name: 'A 上验证', profileId: 'A机', direct: true }
+    ],
+    results: [
+      {
+        host: '10.0.0.1',
+        ok: true,
+        ms: 1200,
+        direct: true,
+        stageIndex: 0,
+        profileId: 'A机',
+        steps: [{ label: '脚本', command: 'systemctl stop app', output: 'ok', captured: true, exitCode: 0, ms: 100 }]
+      },
+      {
+        host: '10.0.0.2',
+        ok: false,
+        ms: 800,
+        direct: false,
+        stageIndex: 1,
+        profileId: 'B机',
+        error: '命令退出码非 0（1）：systemctl restart app',
+        steps: [{ label: '脚本', command: 'systemctl restart app', output: 'fail', captured: true, exitCode: 1, ms: 200 }]
+      },
+      {
+        host: '10.0.0.9',
+        ok: true,
+        ms: 300,
+        direct: false,
+        stageIndex: 1,
+        profileId: 'B机',
+        steps: [{ label: '脚本', command: 'echo b2', output: 'b2', captured: true, exitCode: 0, ms: 50 }]
+      },
+      {
+        host: '10.0.0.1',
+        ok: false,
+        ms: 0,
+        skipped: true,
+        direct: true,
+        stageIndex: 2,
+        profileId: 'A机',
+        error: '上一阶段（阶段 2「B 上切换」）失败，未执行'
+      }
+    ]
+  }
+}
+
+test('多阶段报告：按「阶段 → 主机」分组；不同阶段不同档案；跨阶段 skipped 标「上一阶段失败」', () => {
+  const r = renderDeployReport([stagedRun()])
+  assert.equal(r.okCount, 2)
+  assert.equal(r.total, 4, '按阶段 × 主机计数（同一台机器出现在两个阶段算两项）')
+  assert.match(r.markdown, /2\/4 项成功\*\*，2 项失败/, r.markdown.slice(0, 500))
+  assert.match(r.markdown, /其中 1 项未执行：手动停止 \/ 上一阶段失败/)
+  assert.match(r.markdown, /计数口径：按「阶段 × 主机」/)
+  assert.match(r.markdown, /- 阶段：3 个（档案：`A机`、`B机`）/)
+  assert.match(r.markdown, /### 阶段 1\/3：A 上准备（档案 `A机` · 直连）/)
+  assert.match(r.markdown, /### 阶段 2\/3：B 上切换（档案 `B机` · 来自任务「备份 A」；上传：`b\.txt`）/)
+  assert.match(r.markdown, /### 阶段 3\/3：A 上验证（档案 `A机` · 直连）/)
+  assert.match(r.markdown, /#### 10\.0\.0\.1 · ✅ 成功 · 1\.2s/)
+  assert.match(r.markdown, /#### 10\.0\.0\.2 · ❌ 失败 · 0\.8s/)
+  assert.match(r.markdown, /#### 10\.0\.0\.9 · ✅ 成功 · 0\.3s/)
+  assert.match(r.markdown, /#### 10\.0\.0\.1 · ⏹ 未执行（上一阶段失败） · 0\.0s/)
+  assert.match(r.markdown, /\*\*失败原因\*\*：上一阶段（阶段 2「B 上切换」）失败，未执行/)
+  assert.doesNotMatch(r.markdown, /选用户序号/, '多阶段报告不再按单档案写「选用户序号」')
+  assert.doesNotMatch(r.markdown, /undefined/)
+})
+
+test('命令退出码非 0：报告里标退出码 + 警告块（说明这一步失败、默认拦后续阶段）', () => {
+  const r = renderDeployReport([stagedRun()])
+  assert.match(r.markdown, /\*\*脚本\*\* `systemctl restart app` · 0\.2s · 退出码 1/)
+  assert.match(r.markdown, /命令退出码为 1.*这一步失败了；这一台.*按失败处理（默认会拦后续阶段）/)
+  assert.doesNotMatch(r.markdown, /\*\*脚本\*\* `echo b2`[^\n]*退出码 0/, '退出码 0 不刷存在感')
+})
+
+test('多阶段任务混在批量报告里：总数仍跨任务累计，标题一个任务一个', () => {
+  const r = renderDeployReport([
+    stagedRun(),
+    run({ task: task({ name: '另一个任务' }), results: [host({ host: 'z1', ok: true })], ms: 100 })
+  ])
+  assert.equal(r.total, 5)
+  assert.equal(r.okCount, 3)
+  assert.match(r.markdown, /- 任务数：2/)
+  assert.match(r.markdown, /3\/5 项成功/)
+  assert.match(r.markdown, /## 另一个任务（1\/1 成功/)
+  assert.match(r.markdown, /### z1 · ✅ 成功/, '非多阶段任务仍用原来的三级标题排版')
+})

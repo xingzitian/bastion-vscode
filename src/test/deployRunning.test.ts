@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import {
   registerDeploy,
   unregisterDeploy,
+  aliasDeploy,
   getRunningDeploy,
   isDeployRunning,
   listRunningDeploys,
@@ -68,4 +69,20 @@ test('进度可以持续推进（树视图显示 3/8 用的就是它）', () => 
   const info = registerDeploy('t1', 'A', 8)
   info.done = 3
   assert.equal(getRunningDeploy('t1')!.done, 3)
+})
+
+test('aliasDeploy：被引用任务共享父任务运行状态 —— 树里显示运行中，点它的停止会停父任务（停止传播）', () => {
+  const info = registerDeploy('parent', '父任务', 4)
+  aliasDeploy('child', info)
+  assert.equal(isDeployRunning('child'), true, '被引用任务也显示运行中（单独点它运行会被单飞锁挡住）')
+  assert.equal(getRunningDeploy('child'), info, '同一份 RunningInfo（进度/abort 共享，不是一个新状态）')
+  assert.equal(listRunningDeploys().length, 1, '总览里一次流水线只算一条（别名按状态去重）')
+  // 树里点被引用任务的 ■ → abortDeploy(child) → 同一个 abort → 父任务在下一台开始前停
+  assert.equal(abortDeploy('child'), true)
+  assert.equal(info.abort, true)
+  // 收尾时父任务把它一起注销
+  unregisterDeploy('parent')
+  unregisterDeploy('child')
+  assert.equal(isDeployRunning('parent'), false)
+  assert.equal(isDeployRunning('child'), false)
 })

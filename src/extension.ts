@@ -134,7 +134,7 @@ export function activate(context: vscode.ExtensionContext): void {
   updateStatusBar()
 
   setProfilesProvider(new BastionProfilesProvider(() => getProfiles(ctx)))
-  setDeployProvider(new DeployTasksProvider(() => listDeployTasks(ctx)))
+  setDeployProvider(new DeployTasksProvider(() => listDeployTasks(ctx), () => getProfiles(ctx)))
   setQuickCommandsProvider(new QuickCommandsProvider(() => getQuickCommands(ctx)))
   setForwardProvider(new ForwardRulesProvider(() => getForwardRules(ctx)))
   setTransferProvider(new TransferHistoryProvider(() => getTransferHistory()))
