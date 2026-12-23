@@ -16,6 +16,12 @@ import { openProxyTunnel, resolveEffectiveProxy, redactProxyUrl } from '../core/
 import { classifyKeyPath } from '../core/sshKeyPath'
 import { describeDisconnect } from '../core/disconnect'
 import {
+  DebugTracer,
+  getDefaultDebugLevel,
+  type DebugLevel,
+  type DebugWait
+} from '../core/connectionDebug'
+import {
   appendKnownHost,
   defaultKnownHostsFile,
   sha256Fingerprint,
@@ -38,6 +44,8 @@ export interface ConnectOptions {
   knownHostsFile?: string
   /** 日志（写 stderr，不能污染 stdout 的终端流） */
   log?: (msg: string) => void
+  /** 连接调试级别（-v/-vv/-vvv）；不传 = 全局默认级别（CLI 启动时由 -v/-vv/-vvv 或 BASTIONSHELL_DEBUG 设定） */
+  debugLevel?: DebugLevel
   cols?: number
   rows?: number
 }
@@ -66,6 +74,18 @@ function wrapChannel(chan: ClientChannel): ShellChannel {
 
 export function connectProfile(profile: EngineProfile, opts: ConnectOptions = {}): Promise<ConnectedSession> {
   const log = opts.log ?? (() => undefined)
+  const level = opts.debugLevel ?? getDefaultDebugLevel()
+  // 连接调试（-v/-vv/-vvv）：与扩展同一套时间线 / 等待心跳 / 脱敏。
+  // ⚠️ ssh2 的协议级 debug（-vvv）只在连接开始时就 ≥-vvv 才挂上（否则每个协议事件都要拼字符串，白耗性能）。
+  const dbg = new DebugTracer({
+    emit: log,
+    getLevel: () => level,
+    secrets: () => [opts.password, proxyPw]
+  })
+  let authLabel = '密码认证'
+  let proxyPw = ''
+  let proxyWait: DebugWait | undefined
+  dbg.log(1, `▶ 连接 ${profile.username}@${profile.host}:${profile.port}（档案 ${profile.name}）`)
   const cfg: ConnectConfig = {
     host: profile.host,
     port: profile.port,
@@ -112,6 +132,9 @@ export function connectProfile(profile: EngineProfile, opts: ConnectOptions = {}
       return false
     }
   }
+  // -vvv：挂上 ssh2 的协议级 debug（KEX/算法协商/认证尝试/服务端 debug 原文…）。
+  // 只在连接开始就是 -vvv 才挂：ssh2 在 260 处调 debug 回调，平时挂上等于白拼字符串。
+  if (level >= 3) cfg.debug = (msg: string) => dbg.ssh(msg)
   const keyKind = profile.authMethod === 'key' ? classifyKeyPath(profile.privateKeyPath).kind : 'none'
   if (keyKind === 'private' && profile.privateKeyPath) {
     cfg.privateKey = fs.readFileSync(profile.privateKeyPath)
@@ -138,6 +161,9 @@ export function connectProfile(profile: EngineProfile, opts: ConnectOptions = {}
     cfg.password = opts.password
   }
 
+  authLabel = cfg.privateKey ? '公钥认证（私钥）' : cfg.agent ? '公钥认证（SSH agent）' : '密码认证'
+  dbg.info(2, `认证方式：${authLabel}`)
+
   // 代理：CLI --proxy 优先，其次档案 proxy（写 direct = 强制直连）
   const resolved = resolveEffectiveProxy({ cliProxy: opts.proxy, profileProxy: profile.proxy })
   if (resolved.mode === 'invalid') {
@@ -146,15 +172,34 @@ export function connectProfile(profile: EngineProfile, opts: ConnectOptions = {}
     )
   }
   const proxyCfg = resolved.mode === 'proxy' ? resolved.config : null
-  if (proxyCfg) log(`经代理 ${proxyCfg.display} 连接 ${profile.host}:${profile.port}`)
+  if (proxyCfg) {
+    log(`经代理 ${proxyCfg.display} 连接 ${profile.host}:${profile.port}`)
+    if (proxyCfg.password) proxyPw = proxyCfg.password
+    dbg.info(2, `代理来源：${resolved.mode === 'proxy' ? resolved.source : ''}；隧道 → ${profile.host}:${profile.port}`)
+  } else {
+    dbg.info(2, '代理：直连（未配置 proxy）')
+  }
 
   return new Promise<ConnectedSession>((resolve, reject) => {
     const t0 = Date.now()
     const client = new Client()
     let settled = false
+    let tcpWait: DebugWait | undefined
+    let kexWait: DebugWait | undefined
+    let authWait: DebugWait | undefined
     const fail = (e: Error): void => {
       if (settled) return
       settled = true
+      // 收尾所有还没结束的阶段（「⏳ 仍在等 X」不会再出现），并停心跳
+      const errLevel = (e as { level?: string }).level ?? ''
+      const timedOut = errLevel === 'client-timeout' // ssh2 readyTimeout（60s 等不到握手/认证）
+      const why = `${describeDisconnect(e)}｜${e.message}`
+      tcpWait?.fail(why, { timedOut })
+      kexWait?.fail(why, { timedOut })
+      authWait?.fail(why, { timedOut })
+      proxyWait?.fail(why, { timedOut })
+      if (errLevel) dbg.info(2, `错误级别：${errLevel}`)
+      dbg.dispose()
       try {
         client.end()
       } catch {
@@ -163,34 +208,92 @@ export function connectProfile(profile: EngineProfile, opts: ConnectOptions = {}
       reject(new Error(`${describeDisconnect(e)}｜${e.message}`))
     }
 
+    // ssh2 事件 → 阶段时间线（与扩展侧同一套措辞：TCP 建连 / KEX / 认证 / shell 通道）
+    client.on('connect', () => {
+      tcpWait?.ok()
+      kexWait = dbg.wait(1, 'SSH 握手（KEX / 算法协商）', {
+        detail: '等服务器标识 → 交换算法 → 主机密钥',
+        timeoutMs: 60_000
+      })
+    })
+    client.on('greeting', (g: unknown) => {
+      dbg.info(2, `服务器 greeting：${String(g).slice(0, 200)}`)
+    })
+    client.on('banner', (msg: unknown) => {
+      dbg.info(2, `服务器 banner：${String(msg).trim().slice(0, 300)}`)
+    })
+    client.on('handshake', () => {
+      kexWait?.ok()
+      authWait = dbg.wait(1, 'SSH 认证', { detail: authLabel, timeoutMs: 60_000 })
+    })
+    client.on('keyboard-interactive', () => {
+      // CLI 没配 keyboard-interactive 应答（run/serve 要非交互）；真遇到时在 -v 里明确说一句
+      dbg.info(1, '服务器要求 keyboard-interactive（CLI 不会自动应答；请确认档案用密码/密钥证书方式）')
+    })
+    client.on('timeout', () => {
+      dbg.info(2, '收到 ssh2 timeout 事件（socket 空闲超时；readyTimeout 走 error）')
+    })
+
     client.on('error', fail)
     client.on('close', () => {
       if (!settled) fail(new Error('连接在建立过程中被关闭'))
     })
     client.on('ready', () => {
+      tcpWait?.ok()
+      kexWait?.ok()
+      authWait?.ok('认证成功')
+      const shellWait = dbg.wait(1, '打开 shell 通道（PTY）', {
+        detail: `${opts.cols ?? 120}×${opts.rows ?? 30}`,
+        timeoutMs: 30_000
+      })
       client.shell({ term: 'xterm-256color', cols: opts.cols ?? 120, rows: opts.rows ?? 30 }, (err, chan) => {
         if (err || !chan) {
+          shellWait.fail(err?.message ?? '开了 shell 通道失败')
           fail(err ?? new Error('开了 shell 通道失败'))
           return
         }
+        shellWait.ok()
         settled = true
+        dbg.dispose() // 握手阶段结束：停掉心跳（连接后的等待——提示符/菜单——由 EngineSession 单独打点）
         resolve({ client, channel: wrapChannel(chan), readyMs: Date.now() - t0 })
       })
     })
     if (proxyCfg) {
+      proxyWait = dbg.wait(1, '经代理建立隧道', {
+        detail: `${proxyCfg.display} → ${profile.host}:${profile.port}；连代理与握手各 15s 上限`,
+        timeoutMs: 30_000
+      })
       void openProxyTunnel(proxyCfg, profile.host, profile.port).then(
         (sock) => {
           if (settled) {
+            proxyWait?.fail('已超时/已关闭')
             sock.destroy()
             return
           }
+          proxyWait?.ok()
           cfg.sock = sock
-          client.connect(cfg)
+          tcpWait = dbg.wait(1, 'SSH 建连（经代理隧道）', {
+            detail: `${profile.host}:${profile.port}`,
+            timeoutMs: 60_000
+          })
+          try {
+            client.connect(cfg)
+          } catch (e) {
+            fail(e as Error)
+          }
         },
-        (e) => fail(e as Error)
+        (e) => {
+          proxyWait?.fail((e as Error).message, { timedOut: /超时/.test((e as Error).message) })
+          fail(e as Error)
+        }
       )
     } else {
-      client.connect(cfg)
+      tcpWait = dbg.wait(1, 'TCP 建连', { detail: `${profile.host}:${profile.port}`, timeoutMs: 60_000 })
+      try {
+        client.connect(cfg)
+      } catch (e) {
+        fail(e as Error)
+      }
     }
   })
 }

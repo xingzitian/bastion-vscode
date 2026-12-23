@@ -13,6 +13,7 @@ import { pickAgent, shouldTryAgent } from './core/sshAgent';
 import { classifyKeyPath } from './core/sshKeyPath';
 import { openProxyTunnel, resolveEffectiveProxy, redactProxyUrl } from './core/proxyTunnel';
 import { MfaWaitCounter } from './core/mfaWait';
+import { DebugTracer, type DebugWait } from './core/connectionDebug';
 
 /** MFA 倒计时：显示在状态栏 mfa 槽位（右下角），提示 TOTP 动态码剩余有效期 */
 let mfaTimer: NodeJS.Timeout | null = null;
@@ -113,6 +114,12 @@ export class SharedConnection {
   private authFailed = false;
   /** 最近一次断线原因（分类后的可读描述；close 时拼进日志） */
   private lastDisconnectReason?: string
+  /** 连接调试 tracer（-v/-vv/-vvv；动态读级别 —— 卡住时中途开也能出「仍在等」心跳） */
+  private dbg?: DebugTracer
+  /** 第几次握手（认证失败自动重试时递增；调试日志标出来） */
+  private attemptNo = 1
+  /** 最近一次用户输入的动态码（只用于脱敏，绝不打印） */
+  private lastMfaAnswer = ''
 
   /** 这次认证问过动态码没有 —— 供错误翻译用 */
   get mfaAttempted(): boolean {
@@ -175,6 +182,7 @@ export class SharedConnection {
     this.mfaAsked = false;
     this.authFailed = false; // 这次是全新一次握手，别被上一次的认证失败标志影响
     this.dead = false; // 对象又要活过来了：否则连接池会认为它已死、状态栏也会显示错
+    this.attemptNo += 1; // 调试日志里标「第几次尝试」
     this.ready = this.newReady();
     this.handshake();
     return this.ready;
@@ -183,6 +191,7 @@ export class SharedConnection {
   /** 摘掉旧 client 的监听并关掉它（不触发 dead / close 通知） */
   private teardownClient(): void {
     const old = this.client;
+    this.dbg?.dispose()
     if (!old) return;
     try {
       old.removeAllListeners();
@@ -198,20 +207,68 @@ export class SharedConnection {
     const password = this.password;
     const passphrase = this.passphrase;
     this.client = new Client();
+    // 连接调试（-v/-vv/-vvv）：tracer 动态读当前级别 —— 卡住之后再打开设置，最多 5 秒就能看到等待心跳。
+    // secrets 传进去：每行输出前把密码/口令/动态码抹成 ***（ssh2 自身不打印这些，这里是兜底）。
+    const dbg = new DebugTracer({
+      emit: (m) => log(m),
+      secrets: () => [this.password, this.passphrase, this.lastMfaAnswer]
+    })
+    this.dbg = dbg
+    const hostPort = `${profile.host}:${profile.port || 22}`
+    dbg.log(
+      1,
+      `▶ 连接 ${profile.username}@${hostPort}（档案 ${profile.name}${this.attemptNo > 1 ? `，第 ${this.attemptNo} 次尝试` : ''}）`
+    )
+    let authLabel = '密码 / keyboard-interactive'
+    let tcpWait: DebugWait | undefined
+    let kexWait: DebugWait | undefined
+    let authWait: DebugWait | undefined
+    let proxyWait: DebugWait | undefined
+
+    // ssh2 事件 → 阶段时间线（-v 就能看到 TCP 建连 / KEX / 认证各花了多久、卡在哪一段）
+    this.client.on('connect', () => {
+      tcpWait?.ok()
+      kexWait = dbg.wait(1, 'SSH 握手（KEX / 算法协商）', {
+        detail: '等服务器标识 → 交换算法 → 主机密钥',
+        timeoutMs: 60000
+      })
+    })
+    this.client.on('greeting', (g: unknown) => {
+      dbg.info(2, `服务器 greeting：${String(g).slice(0, 200)}`)
+    })
+    this.client.on('banner', (msg: unknown) => {
+      dbg.info(2, `服务器 banner：${String(msg).trim().slice(0, 300)}`)
+    })
+    this.client.on('handshake', () => {
+      // KEX 完成；ssh2 接下来做 ssh-userauth
+      kexWait?.ok()
+      authWait = dbg.wait(1, 'SSH 认证', { detail: authLabel, timeoutMs: 60000 })
+    })
+    this.client.on('timeout', () => {
+      dbg.info(2, '收到 ssh2 timeout 事件（socket 空闲超时；readyTimeout 走 error）')
+    })
 
     this.client.on('keyboard-interactive', (name, instructions, lang, prompts, finish) => {
       log(`keyboard-interactive 挑战（${prompts.map((p) => p.prompt).join(' | ')}）`);
+      dbg.info(1, `服务器要求 keyboard-interactive（${prompts.length} 个提示）`)
       void this.answerPrompts(prompts, password)
-        .then((answers) => finish(answers))
+        .then((answers) => {
+          dbg.info(2, `keyboard-interactive 应答已提交（${answers.length} 项）`)
+          finish(answers)
+        })
         .catch((e) => {
           stopMfaCountdown();
           log(`MFA 应答失败: ${(e as Error).message}`);
+          dbg.fail(1, `keyboard-interactive 应答失败：${(e as Error).message}`)
           finish([]);
         });
     });
 
     this.client.on('ready', () => {
       this.connectedAtMs = Date.now();
+      tcpWait?.ok()
+      kexWait?.ok()
+      authWait?.ok('认证成功，连接可供复用')
       log(`认证成功（${profile.name}），连接可供复用`);
       this.readyResolve?.();
     });
@@ -221,11 +278,22 @@ export class SharedConnection {
       // 断线原因分类：以前只有裸错误（`read ECONNRESET`），看起来都像"莫名断了"，
       // 排障时没法区分"中间设备删了映射" / "keepalive 没回应" / "服务端拒绝通道"。
       this.lastDisconnectReason = describeDisconnect(err);
+      const errLevel = (err as { level?: string }).level ?? ''
+      const timedOut = errLevel === 'client-timeout' // ssh2 readyTimeout（60s 等不到握手/认证）
+      const why = `${this.lastDisconnectReason}｜${err.message}`
+      tcpWait?.fail(why, { timedOut })
+      kexWait?.fail(why, { timedOut })
+      authWait?.fail(why, { timedOut })
+      proxyWait?.fail(why, { timedOut })
+      dbg.info(2, `SSH 错误级别：${errLevel || '未知'}｜认证失败=${this.authFailed}`)
       log(`SSH 错误（${profile.name}）: ${err.message}｜${this.lastDisconnectReason}`);
       this.readyReject?.(err); // ready 已 resolve 时为 no-op
     });
 
     this.client.on('close', () => {
+      // 还没结束的等待（握手/认证/开通道）统一收尾，别留「⏳ 仍在等」；再停心跳
+      dbg.failActive(this.lastDisconnectReason ?? '连接被关闭')
+      dbg.dispose()
       // 若认证尚未完成就断连，让 ready 拒绝（否则 openShell 会一直悬挂）
       this.readyReject?.(new Error('连接被远端关闭'));
       // 认证失败的收尾交给重试逻辑：这里既不算「断了」，也不该弹重连提示
@@ -283,12 +351,23 @@ export class SharedConnection {
       }
     }
 
+    authLabel = config.privateKey
+      ? '公钥认证（私钥）'
+      : config.agent
+        ? '公钥认证（SSH agent）'
+        : '密码 / keyboard-interactive'
+    // -vvv：挂上 ssh2 的协议级 debug（KEX/算法协商/认证尝试/服务端 debug 原文…）。
+    // 只在握手开始时就是 -vvv 才挂：ssh2 有 260 处 debug 回调，平时挂上等于白拼字符串。
+    // （-v / -vv 是即时的：卡住时中途打开也能看到阶段行与心跳；-vvv 的协议行需重连一次。）
+    if (dbg.level >= 3) config.debug = (msg: string) => dbg.ssh(msg)
+
     // 代理：档案 proxy 优先（写 direct = 强制直连），其次全局 bastion.proxy；都没有 = 直连
     const resolved = resolveEffectiveProxy({
       profileProxy: profile.proxy,
       globalProxy: vscode.workspace.getConfiguration('bastion').get<string>('proxy', '') ?? ''
     });
     if (resolved.mode === 'invalid') {
+      dbg.fail(1, `代理地址不合法：${redactProxyUrl(resolved.raw)}`)
       this.readyReject?.(
         new Error(
           `代理地址不合法：${redactProxyUrl(resolved.raw)}（形如 socks5://127.0.0.1:7890 或 http://127.0.0.1:7891；写 direct 表示强制直连）`
@@ -299,29 +378,43 @@ export class SharedConnection {
     if (resolved.mode === 'proxy') {
       const proxyCfg = resolved.config;
       log(`经代理 ${proxyCfg.display} 连接 ${profile.host}:${profile.port}（来源：${resolved.source}）`);
+      dbg.info(2, `代理来源：${resolved.source}（档案 proxy 优先；direct 强制直连）；隧道 → ${hostPort}`)
+      proxyWait = dbg.wait(1, '经代理建立隧道', {
+        detail: `${proxyCfg.display} → ${hostPort}；连代理与握手各 15s 上限`,
+        timeoutMs: 30000
+      })
       void openProxyTunnel(proxyCfg, profile.host, profile.port).then(
         (sock) => {
           if (this.dead) {
+            proxyWait?.fail('连接对象已关闭')
             sock.destroy();
             return;
           }
+          proxyWait?.ok()
           config.sock = sock;
+          tcpWait = dbg.wait(1, 'SSH 建连（经代理隧道）', { detail: hostPort, timeoutMs: 60000 })
           try {
             this.client.connect(config);
             this.client.setNoDelay(true);
             log(`已连上代理 ${proxyCfg.display} → ${profile.host}:${profile.port}`);
           } catch (e) {
+            tcpWait?.fail((e as Error).message)
             this.readyReject?.(e as Error);
           }
         },
-        (e) => this.readyReject?.(e as Error)
+        (e) => {
+          proxyWait?.fail((e as Error).message, { timedOut: /超时/.test((e as Error).message) })
+          this.readyReject?.(e as Error)
+        }
       );
       return;
     }
+    tcpWait = dbg.wait(1, 'TCP 建连', { detail: hostPort, timeoutMs: 60000 })
     try {
       this.client.connect(config);
       this.client.setNoDelay(true); // 关闭 Nagle，降低交互延迟
     } catch (e) {
+      tcpWait?.fail((e as Error).message)
       this.readyReject?.(e as Error);
     }
   }
@@ -423,12 +516,24 @@ export class SharedConnection {
     const pwPatterns = resolvePasswordPrompts((k) => vscode.workspace.getConfiguration('bastion').get(k));
     for (const p of prompts) {
       if (isPasswordPrompt(p.prompt, pwPatterns)) {
+        this.dbg?.info(2, '密码提示 → 用已保存的密码应答（不打印）')
         answers.push(password);
       } else {
         this.mfaAsked = true; // 问过动态码了：失败时才知道该说「动态码错了」
         startMfaCountdown();
+        // 等用户输动态码是最常见的「卡住」：进这个 wait 后每 5 秒打一行心跳，
+        // 一眼就知道是在等 MFA，而不是卡在网络/认证。
+        const w = this.dbg?.wait(1, 'MFA 动态码输入', {
+          detail: '在终端里输入后回车（不超时；动态码每 30 秒刷新）'
+        })
         try {
-          answers.push(await this.mfaPrompter(p.prompt));
+          const ans = await this.mfaPrompter(p.prompt);
+          this.lastMfaAnswer = ans; // 只用于脱敏
+          w?.ok(`已收到 ${ans.length} 位动态码`)
+          answers.push(ans);
+        } catch (e) {
+          w?.fail((e as Error).message)
+          throw e
         } finally {
           stopMfaCountdown();
         }
@@ -442,12 +547,18 @@ export class SharedConnection {
     if (this.dead) {
       throw new Error('连接已断开');
     }
+    const shellWait = this.dbg?.wait(1, '打开 shell 通道（PTY）', {
+      detail: `${cols}×${rows}`,
+      timeoutMs: 30000
+    })
     return new Promise<ClientChannel>((resolve, reject) => {
       this.client.shell({ term: 'xterm-256color', cols, rows }, (err, stream) => {
         if (err) {
+          shellWait?.fail(err.message)
           reject(err);
           return;
         }
+        shellWait?.ok()
         this.channels.add(stream);
         stream.once('close', () => this.channels.delete(stream));
         resolve(stream);

@@ -2,7 +2,7 @@
   "name": "bastion-vscode",
   "displayName": "BastionShell SSH",
   "description": "SSH 堡垒机终端：一次 MFA + 连接复用，多开会话 / 批量部署 / SFTP·rz 传输 / 端口转发 / 快捷命令 / 底栏性能监控；内置凭据管理（查看密码前须通过 Windows Hello、系统密码或本地 PIN）；15 个 MCP 工具让 Copilot / Cursor / Claude Code 直接操作你已登录的会话",
-  "version": "0.4.20",
+  "version": "0.4.21",
   "publisher": "xingzitian",
   "author": "杏子甜",
   "license": "MIT",
@@ -126,6 +126,7 @@
     "onView:bastion.overview",
     "onView:bastion.transfers",
     "onCommand:bastion.showLog",
+    "onCommand:bastion.connectionDebug",
     "onCommand:bastion.openProfilesFile",
     "onCommand:bastion.openForwardsFile",
     "onCommand:bastion.openQuickCommandsFile",
@@ -247,10 +248,27 @@
           "default": 80,
           "description": "「把终端最近输出发给 AI」时带多少行（1-1000）"
         },
+        "bastion.debugLevel": {
+          "type": "string",
+          "enum": [
+            "off",
+            "v",
+            "vv",
+            "vvv"
+          ],
+          "enumDescriptions": [
+            "off：关闭（默认）——只保留原有日志",
+            "v：阶段时间线 —— 连接走到哪一步、正在等什么；等待超过 5 秒打「⏳ 仍在等 …（已 Ns）」心跳",
+            "vv：再加细节 —— 代理/认证方式/主机密钥/菜单识别/重试次数",
+            "vvv：再加 ssh2 协议级日志 —— KEX/算法协商/认证尝试（排查握手问题；输出较多）"
+          ],
+          "default": "off",
+          "markdownDescription": "**连接调试日志级别**（等价 `ssh -v / -vv / -vvv`）：卡在连不上 / 认证 / MFA / 堡垒机菜单时打开，看「卡在哪一步、在等什么、等了多久」。\n\n- 输出到「输出 → BastionShell」，同时写 `~/.bastionshell/logs/bastion-debug.log`（超过 5MB 轮转成 `.1`）；\n- **连接进行中改设置即时生效**：卡住之后再打开，最多 5 秒就会看到 `⏳ 仍在等 X（已 Ns）`；\n- 等价命令：`BastionShell: 连接调试日志（-v / -vv / -vvv）…`；CLI 用 `bastionshell connect <档案> -vvv` 或环境变量 `BASTIONSHELL_DEBUG=vvv`；\n- 旧设置 `bastion.verboseLog: true` 等价 `-vv`（两者同时给取较大）；\n- `-vvv` 只加日志，不改任何超时与连接流程；日志里不会出现密码 / 口令 / 动态码。"
+        },
         "bastion.verboseLog": {
           "type": "boolean",
           "default": false,
-          "description": "打开详细日志（ZMODEM 握手帧原始字节等诊断信息）。平时关着，免得把真正有用的日志行挤掉。排查文件传输问题时再打开。"
+          "description": "（旧开关，保留兼容）打开详细日志（ZMODEM 握手帧原始字节等诊断信息）。true 等价于 bastion.debugLevel = \"vv\"；想按级别看连接阶段 / 协议日志请用 bastion.debugLevel。"
         },
         "bastion.passwordPromptPatterns": {
           "type": "array",
@@ -858,6 +876,11 @@
       {
         "command": "bastion.showLog",
         "title": "BastionShell: 打开日志（诊断用）",
+        "icon": "$(output)"
+      },
+      {
+        "command": "bastion.connectionDebug",
+        "title": "BastionShell: 连接调试日志（-v / -vv / -vvv）…",
         "icon": "$(output)"
       },
       {

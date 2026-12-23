@@ -48,6 +48,22 @@ bastionshell serve xzt xb cana
 `/ui?token=…` | 行动面板：在跑数量、动作分组、可取消、可按会话筛 |
 `/mcp` | AI 客户端的 MCP 端点 |
 
+## 连接调试（`-v / -vv / -vvv`）
+
+所有命令都认 `-v / -vv / -vvv`（等价 `ssh -v/-vv/-vvv`；可叠加：`-v -v -v` = `-vvv`；放命令前后都行）；日志写 **stderr**（不污染终端/命令输出）。也可以写环境变量 `BASTIONSHELL_DEBUG=1|2|3|v|vv|vvv`（与旗标取较大；桌面壳/脚本透传用）：
+
+```bash
+bastionshell run xzt --exec "hostname" -v      # 阶段时间线：卡在哪一步、在等什么；等 >5s 打「⏳ 仍在等 …（已 Ns）」心跳
+bastionshell connect xzt -vv                  # + 细节：代理来源/认证方式/主机密钥/重试
+bastionshell run xzt --exec "hostname" -vvv   # + ssh2 协议级日志（ssh2> 前缀：KEX/算法/认证协商/服务端 debug）
+BASTIONSHELL_DEBUG=vvv bastionshell serve xzt # 环境变量等价
+```
+
+- **只加日志**，不改任何超时与连接流程；`--exec` 后面的命令哪怕就叫 `-v` 也不会被当旗标摘掉；
+- 密码 / 口令 / 动态码不会出现在日志里（每行输出前还会把已知敏感值再抹成 `***`）；
+- 典型卡住输出：`▶ 等 经代理建立隧道（…；上限 30s）` → `⏳ 仍在等 经代理建立隧道（已 5s / 上限 30s）` → `✘ 经代理建立隧道 超时（15.0s）：…握手超时（15s）`；
+- VS Code 扩展里同样有：命令「BastionShell: 连接调试日志（-v / -vv / -vvv）…」/ 设置 `bastion.debugLevel`，输出到「输出 → BastionShell」并写 `~/.bastionshell/logs/bastion-debug.log`。
+
 ## 让 AI 连上
 
 端点文件 `~/.bastionshell/mcp-cli.json`：

@@ -20,11 +20,12 @@ import { addTermUrlToEndpoint, startCliMcp } from './mcp'
 import { groupByIntent } from '../core/actionLedger'
 import { renderActionsHtml } from '../core/actionPanelHtml'
 import { fetchSecret } from '../core/secretLookup'
+import { parseDebugLevelFromArgv, setDefaultDebugLevel, stripDebugFlags } from '../core/connectionDebug'
 import { startTermServer } from './termServer'
 import { startUiServer } from './uiServer'
 
 /** CLI 版本：跟扩展同号（同一份 core），先硬编码，发版时一起改 */
-const VERSION = '0.4.20-cli'
+const VERSION = '0.4.21-cli'
 
 /** 父进程还活着吗（Windows 上 signal 0 也能用） */
 export function isAlive(pid: number): boolean {
@@ -99,6 +100,14 @@ function usage(): void {
       '                                        --print-endpoint：打印机器可读端点行（宿主写端点文件）',
       '                                        --host-key=known_hosts|strict|off（默认 known_hosts：首次记录、之后必须一致）',
       '                                        --known-hosts <路径>（默认 ~/.ssh/known_hosts）',
+      '',
+      '连接调试（所有命令都认；只加日志，不改超时与连接流程）：',
+      '  -v / -vv / -vvv                       等价 ssh -v/-vv/-vvv；可叠加（-v -v -v = -vvv）',
+      '                                        -v   阶段时间线：卡在哪一步、在等什么；等 >5s 打「⏳ 仍在等 …（已 Ns）」心跳',
+      '                                        -vv  再加细节：代理/认证方式/主机密钥/重试',
+      '                                        -vvv 再加 ssh2 协议级日志（KEX/算法/认证协商；ssh2> 前缀）',
+      '                                        （也可以写环境变量 BASTIONSHELL_DEBUG=1|2|3|v|vv|vvv；与旗标取较大）',
+      '  例：bastionshell run test --exec "hostname" -vvv    /    bastionshell connect test -vv',
       ''
     ].join('\n')
   )
@@ -570,7 +579,12 @@ async function cmdUi(port: number | undefined, proxyBase?: string, mcpPort?: num
 }
 
 async function main(): Promise<number> {
-  const [cmd, ...rest] = process.argv.slice(2)
+  const rawArgs = process.argv.slice(2)
+  // 连接调试级别：-v / -vv / -vvv（或环境变量 BASTIONSHELL_DEBUG）。只加日志，不改流程。
+  // 先把调试旗标从 argv 里摘掉 —— 它们放在命令前/后都行，且不能被当成档案名。
+  setDefaultDebugLevel(parseDebugLevelFromArgv(rawArgs, process.env))
+  // 摘掉调试旗标（放在命令前/后都行）——但 `--exec` 的值可能是任意命令（甚至 "-v"），要原样保留。
+  const [cmd, ...rest] = stripDebugFlags(rawArgs)
   if (!cmd || cmd === '-h' || cmd === '--help') {
     usage()
     return cmd ? 0 : 1

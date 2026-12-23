@@ -30,7 +30,8 @@ import { listDeployTasks, migrateLegacyDeployTasks, migrateTaskFiles, exportDepl
 import { HABITS_FILE } from './core/habits'
 import { configDir } from './core/config'
 import { disposeSlots } from './status'
-import { log, setVerboseLogging, wireCoreLogger } from './log'
+import { log, setDebugLevel, wireCoreLogger } from './log'
+import { effectiveDebugLevel } from './core/connectionDebug'
 import {
   ctx,
   manager,
@@ -104,7 +105,7 @@ import { focusAiSession, registerAiAccess } from './aiAccessTree'
 import { setLiveSessionIds } from './core/sessionBindings'
 import { configurePromptRules, customPromptRuleCount, promptRuleCount } from './core/execJobs'
 import { loadBindings, saveBindings, unbind as unbindBinding } from './core/sessionBindings'
-import { openConfigFile, openHabitsFile, showLog, pickOverwriteMode, openDangerRules } from './configCmd'
+import { openConfigFile, openHabitsFile, showLog, pickOverwriteMode, openDangerRules, pickConnectionDebug } from './configCmd'
 import { generateMenuRule } from './menuCmd'
 import { toggleBroadcast, toggleBroadcastMode } from './broadcastCmd'
 import { rsyncSyncToSession } from './rsyncTransfer'
@@ -115,6 +116,15 @@ import {
   revealOverview,
   disposeOverview
 } from './overview'
+
+/**
+ * 把设置里的连接调试级别同步到 log（运行时全局级别）。
+ * 新设置 `bastion.debugLevel: off|v|vv|vvv`；旧的 `bastion.verboseLog: true` 兼容等价 `-vv`；两者同时给取较大。
+ */
+function syncDebugLevel(): void {
+  const cfg = vscode.workspace.getConfiguration('bastion')
+  setDebugLevel(effectiveDebugLevel(cfg.get<string>('debugLevel', 'off'), cfg.get<boolean>('verboseLog', false)))
+}
 
 export function activate(context: vscode.ExtensionContext): void {
   const activatedAt = Date.now()
@@ -169,12 +179,12 @@ export function activate(context: vscode.ExtensionContext): void {
   // 激活耗时写进日志：用户体感"冷启动变慢"时，这一行能直接看出是激活慢还是网络/MFA 慢
   log(`扩展激活完成：${Date.now() - activatedAt} ms（同步部分）`)
 
-  // 详细日志开关跟着设置走
-  setVerboseLogging(vscode.workspace.getConfiguration('bastion').get<boolean>('verboseLog', false))
+  // 连接调试日志级别跟着设置走（新 bastion.debugLevel；旧的 bastion.verboseLog=true 等价 -vv）
+  syncDebugLevel()
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration('bastion.verboseLog')) {
-        setVerboseLogging(vscode.workspace.getConfiguration('bastion').get<boolean>('verboseLog', false))
+      if (e.affectsConfiguration('bastion.debugLevel') || e.affectsConfiguration('bastion.verboseLog')) {
+        syncDebugLevel()
       }
       // 手动在设置里改了「部署完保留终端」，底栏那格也要跟着变
       // （不然开关显示的状态和你实际设置不一致，比没有还糟）
@@ -364,6 +374,8 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('bastion.showMcpInfo', () => showMcpInfo()),
     vscode.commands.registerCommand('bastion.showForwards', showForwards),
     vscode.commands.registerCommand('bastion.showLog', showLog),
+    // 连接调试日志（-v/-vv/-vvv）：卡在连接/认证/MFA/菜单时看「卡在哪一步、在等什么」
+    vscode.commands.registerCommand('bastion.connectionDebug', pickConnectionDebug),
     vscode.commands.registerCommand('bastion.stopAllForwards', stopAllForwardsCommand),
     vscode.commands.registerCommand('bastion.showTransferHistory', showTransferHistory),
     // 下载目录：把"选目录"放到传输之外做（握手中途弹窗会把握手拖死，见 downloadDir.ts）

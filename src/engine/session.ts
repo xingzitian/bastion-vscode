@@ -13,6 +13,7 @@
 
 import { isMarkerSafe, readMarkerLine, stripAnsi, stripMarker, tailText } from '../core/screen'
 import { classifySessionScreen, resolveMenuHints, type SessionScreenState } from '../core/menu'
+import { DebugTracer } from '../core/connectionDebug'
 
 /** ssh2 ClientChannel 里我们用到的部分（测试可以塞假的） */
 export interface ShellChannel {
@@ -106,12 +107,31 @@ export class EngineSession {
    * Debian 的版权声明和 Last login）。等提示符是最便宜、最可靠的信号。
    */
   async waitShellReady(timeoutMs = 8000): Promise<boolean> {
+    // 调试（-v）：卡在登录后的 banner / 堡垒机菜单时，能看出「在等 shell 提示符、等了多久」
+    const dbg = new DebugTracer({ emit: (m) => this.log(m) })
+    const w = dbg.wait(1, 'shell 提示符（登录 banner / 堡垒机菜单可能挡着）', {
+      detail: '屏幕上出现 shell 提示符才继续',
+      timeoutMs
+    })
     const deadline = Date.now() + timeoutMs
     while (Date.now() < deadline) {
-      if (this.closed) return false
-      if (this.screenState() === 'shell') return true
+      if (this.closed) {
+        w.fail('会话已关闭')
+        dbg.dispose()
+        return false
+      }
+      if (this.screenState() === 'shell') {
+        w.ok()
+        dbg.dispose()
+        return true
+      }
       await new Promise<void>((r) => setTimeout(r, 150))
     }
+    w.fail(
+      `等了 ${Math.round(timeoutMs / 1000)}s 没看到提示符；可能停在堡垒机菜单或还在刷登录 banner（继续按兜底走）`,
+      { timedOut: true }
+    )
+    dbg.dispose()
     this.log('等 shell 提示符超时（继续执行，输出里可能混入登录 banner）')
     return false
   }

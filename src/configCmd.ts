@@ -2,12 +2,14 @@
 
 
 import * as vscode from 'vscode'
+import * as fs from 'node:fs'
 import * as path from 'path'
 import { configDir, ensureJsonFile } from './core/config'
 import { HABITS_FILE, HABITS_HEADER, HABITS_TEMPLATE } from './core/habits'
 import { ensureQuickCommandsFile, QUICK_COMMANDS_FILE } from './quickCommands'
 import { openDangerRulesFile } from './dangerConfig'
-import { log, outChannel } from './log'
+import { debugLevelLabel, debugLogFile, log, outChannel } from './log'
+import { effectiveDebugLevel, parseDebugLevel } from './core/connectionDebug'
 import { updateOverwriteSlot, getOverwriteMode, OVERWRITE_LABEL } from './slots'
 
 /** 打开一个配置文件（不存在则用带中文说明的模板创建） */
@@ -30,6 +32,73 @@ export function openDangerRules(): void {
 export function showLog(): void {
   outChannel().show()
   log('—— 打开了日志通道 ——')
+}
+
+/**
+ * 命令：连接调试日志（-v / -vv / -vvv）—— 等价 `ssh -v/-vv/-vvv`。
+ *
+ * 卡在连不上 / 认证 / MFA / 堡垒机菜单时打开，看「卡在哪一步、在等什么、等了多久」：
+ *   -v   阶段时间线 + 等待心跳（`⏳ 仍在等 X（已 12s）`）
+ *   -vv  再加细节（代理/认证方式/主机密钥/菜单识别/重试）
+ *   -vvv 再加 ssh2 协议级日志（`ssh2>` 前缀；排查 KEX/算法/认证协商）
+ * 连接进行中改也即时生效（卡住时打开，最多 5 秒就看到心跳）；日志同时写 ~/.bastionshell/logs/bastion-debug.log。
+ * 旧设置 `bastion.verboseLog=true` 等价 -vv；选「关闭」时若它开着也一并关掉（否则会以为没关掉）。
+ */
+export async function pickConnectionDebug(): Promise<void> {
+  const cfg = vscode.workspace.getConfiguration('bastion')
+  const verbose = cfg.get<boolean>('verboseLog', false)
+  const cur = effectiveDebugLevel(cfg.get<string>('debugLevel', 'off'), verbose)
+  const items: Array<vscode.QuickPickItem & { value: string }> = [
+    { label: '$(circle-slash) 关闭调试日志', description: '只保留原有日志（默认）', value: 'off' },
+    {
+      label: '-v：阶段时间线',
+      description: '连到哪一步、正在等什么；等待超过 5 秒会打「⏳ 仍在等 …（已 Ns）」心跳',
+      value: 'v'
+    },
+    { label: '-vv：再加细节', description: '代理 / 认证方式 / 主机密钥 / 菜单识别 / 重试次数', value: 'vv' },
+    {
+      label: '-vvv：再加 ssh2 协议级日志',
+      description: 'KEX / 算法协商 / 认证尝试（排查握手问题；输出较多）',
+      value: 'vvv'
+    },
+    { label: '打开输出面板（BastionShell）', description: '实时查看日志', value: 'open-panel' },
+    { label: '打开调试日志文件', description: debugLogFile(), value: 'open-file' }
+  ]
+  const picked = await vscode.window.showQuickPick(items, {
+    placeHolder: `连接调试日志（当前：${debugLevelLabel(cur)}）—— 卡住时也可以现在打开，5 秒内会出等待心跳`,
+    ignoreFocusOut: true
+  })
+  if (!picked) return
+  const value = picked.value
+  if (value === 'open-panel') {
+    showLog()
+    return
+  }
+  if (value === 'open-file') {
+    const file = debugLogFile()
+    if (!fs.existsSync(file)) {
+      void vscode.window.showInformationMessage(`还没有调试日志文件（${file}）—— 先选一个级别，再连一次。`)
+      return
+    }
+    void vscode.window.showTextDocument(vscode.Uri.file(file))
+    return
+  }
+  const level = parseDebugLevel(value)
+  await cfg.update('debugLevel', value, vscode.ConfigurationTarget.Global)
+  if (level === 0 && verbose) {
+    // 旧开关还开着会让「关闭」名不副实（verboseLog=true 等价 -vv）
+    await cfg.update('verboseLog', false, vscode.ConfigurationTarget.Global)
+  }
+  if (level === 0) {
+    void vscode.window.showInformationMessage('连接调试日志已关闭。')
+    return
+  }
+  log(`连接调试日志：${debugLevelLabel(level)}（命令开启；文件 → ${debugLogFile()}）`)
+  const btn = await vscode.window.showInformationMessage(
+    `连接调试日志已开启：${debugLevelLabel(level)}（输出 → BastionShell；文件：${debugLogFile()}）`,
+    '打开输出面板'
+  )
+  if (btn) outChannel().show()
 }
 
 /** 命令：点状态栏切换上传覆盖方式 */

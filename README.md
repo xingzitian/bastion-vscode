@@ -30,7 +30,7 @@
 
 站在 VS Code 的肩膀上的堡垒机终端：**一次 MFA 认证 + 连接复用**，之后多开会话、批量部署、文件上传都免二次认证。
 
-> **近期要点（0.4.13–0.4.20）**：经**本地代理**连接（SOCKS5 / HTTP，按档案配置、`direct` 强制直连）；从 **`~/.ssh/config` 导入**档案（只读单向、预览多选）；**底栏性能监控**（直连 Linux：CPU 文本折线 / 内存 / 网络速率，看文件时自动隐藏）；**多窗口 AI 端点主导与切换**（底栏看得见、点一下切、主导窗口关掉自动接管）；**SFTP 传输也进传输历史**（含 `bastion_write` 等 AI 工具与直连人工上传/下载）。
+> **近期要点（0.4.13–0.4.21）**：**连接调试 `-v / -vv / -vvv`**（卡住时看阶段时间线 / 等待心跳 / ssh2 协议级日志，见「连接卡住了？」）；经**本地代理**连接（SOCKS5 / HTTP，按档案配置、`direct` 强制直连）；从 **`~/.ssh/config` 导入**档案（只读单向、预览多选）；**底栏性能监控**（直连 Linux：CPU 文本折线 / 内存 / 网络速率，看文件时自动隐藏）；**多窗口 AI 端点主导与切换**（底栏看得见、点一下切、主导窗口关掉自动接管）；**SFTP 传输也进传输历史**（含 `bastion_write` 等 AI 工具与直连人工上传/下载）。
 > 更早的 **0.4.0 要点**：**凭据管理**与「**查看密码前先验本人**」（Windows Hello → 系统密码对话框 → 本地 PIN；macOS Touch ID / 登录密码）；删除 Copilot 直连的语言模型工具（改走 MCP，现 15 个工具）。详见 [CHANGELOG](CHANGELOG.md)。
 
 
@@ -667,6 +667,37 @@ Linux | `~/.1password/agent.sock`、`SSH_AUTH_SOCK`、`/run/user/<uid>/openssh_a
 
 连不上时错误会说清是哪一层：**连不上代理 / 代理认证失败 / 代理拒绝目标 / 握手超时**，不会糊成"SSH 认证失败"。
 
+## 连接卡住了？开 `-v / -vv / -vvv`（连接调试日志）
+
+像 `ssh -v` 那样看**「卡在哪一步、在等什么、等了多久」**——只加日志，**不改任何超时与连接流程**。
+
+**VS Code 里**：命令面板 → **`BastionShell: 连接调试日志（-v / -vv / -vvv）…`**（或设置 `bastion.debugLevel`）：
+
+| 级别 | 看什么 |
+|---|---|
+| `-v` | **阶段时间线 + 等待心跳**：`▶ 连接 root@host:22` → `▶ 等 TCP 建连（host:22；上限 60s）` → `✔ TCP 建连（265ms）` → `▶ 等 SSH 握手（KEX / 算法协商）` → `✔ …` → `▶ 等 SSH 认证（密码认证；上限 60s）` → `▶ 等 MFA 动态码输入` → `✔ …` → `▶ 等 打开 shell 通道（PTY）` → `✔ …` → `▶ 等 shell 提示符`/`▶ 等 菜单提示「主菜单」`；**等超过 5 秒**每 5 秒补一行 `⏳ 仍在等 SSH 握手（已 12s / 上限 60s）` |
+| `-vv` | 再加细节（`·` 行）：代理来源/隧道、认证方式（密码 / 私钥 / agent）、服务器 banner、`keyboard-interactive` 提示数、主机密钥、错误级别；以及「等用户输密码弹窗 / 等选资产弹窗 / 输目标机后等什么」等等待 |
+| `-vvv` | 再加 **ssh2 协议级日志**（`ssh2> ` 前缀，约 70 行/次连接）：`Socket connected`、`Remote ident`、算法协商、认证方法尝试、服务端 debug 原文 —— 等价 `ssh -vvv`，排查握手/算法/认证协商问题 |
+
+- **卡住之后再打开也行**：级别是动态读的 —— 连接卡着时去改设置/跑命令，最多 5 秒就会看到 `⏳ 仍在等 …（已 Ns）` 心跳（`-vvv` 的 `ssh2>` 协议行要重连一次才挂上，平时不挂是为了不给 ssh2 的 260 处 debug 回调白拼字符串）；
+- 输出：`输出 → BastionShell`，同时写 `~/.bastionshell/logs/bastion-debug.log`（>5MB 轮转成 `.1`）；命令里也能选「打开输出面板 / 打开调试日志文件」；
+- **不打印密码 / 口令 / 动态码**：我们自己的日志从不写；每行输出前还会把已知密码/口令/动态码再抹成 `***`（ssh2 自己的 debug 也不含这些）；
+- 旧的 `bastion.verboseLog: true` 保留兼容，等价 `-vv`（两者同时给取较大；命令里选「关闭」时若它还开着会一并关掉）；
+- 连接成功/失败本身的消息不变（`认证成功`、`SSH 错误`、`连接失败`、`shell 已就绪｜冷启动 X ms` 等原有行保留）。
+
+**CLI / 桌面**：所有命令都认 `-v / -vv / -vvv`（可叠加，`-v -v -v` = `-vvv`；放命令前后都行），日志走 **stderr**（不污染终端/输出）：
+
+```bash
+bastionshell run test --exec "hostname" -v      # 阶段时间线
+bastionshell connect test -vv                  # + 细节
+bastionshell run test --exec "hostname" -vvv   # + ssh2 协议级
+BASTIONSHELL_DEBUG=vvv bastionshell serve test # 环境变量等价（桌面壳/脚本透传用；与旗标取较大）
+```
+
+> 例：代理握手卡住（假 socks5 只 accept 不回）时 `-vv` 会打：
+> `▶ 等 经代理建立隧道（socks5://… → 10.0.0.1:22；连代理与握手各 15s 上限；上限 30s）` → `⏳ 仍在等 经代理建立隧道（已 5s / 上限 30s）` → `⏳ …（已 10s …）` → `✘ 经代理建立隧道 超时（15.0s）：经代理 … 握手超时（15s）`。
+> 桌面版把 `-vvv` 透传给 CLI（或设环境变量 `BASTIONSHELL_DEBUG=vvv` 后再启动），日志会落 `bastionshell.log`。
+
 ## 堡垒机菜单识别
 
 连接目标机时要过堡垒机的选机/选用户菜单。以前这步是**固定等待**（等 800ms → 输 IP → 等 1500ms → 选用户 → 等 2000ms），网络慢一拍就错位：IP 打进一半、用户序号发给了还没画完的菜单。而这条路径是 AI 连接、批量部署、批量连接**共用**的。
@@ -763,7 +794,7 @@ ID | 名称                      | 地址          | 平台    | 组织     | �
 > ——— 原文结束 —— （把上面「你在这一步看到的那句提示」写成正则填进 bastion.menuHints.hostPrompt 即可）
 > ```
 >
-> 复制那句提示、写成正则填进对应设置即可，**不用等作者改代码**。`bastion.verboseLog` 打开后还会打更多诊断细节。
+> 复制那句提示、写成正则填进对应设置即可，**不用等作者改代码**。`bastion.debugLevel: vv`（或旧的 `bastion.verboseLog: true`）打开后还会打更多诊断细节；连接卡住看「连接卡住了？开 `-v / -vv / -vvv`」。
 
 ## 高危命令
 
@@ -865,6 +896,7 @@ ID | 名称                      | 地址          | 平台    | 组织     | �
 | `bastion.setProfileProxy` | 设置某个档案的本地代理（档案右键「设置这个档案的代理…」） |
 | `bastion.claimAiEndpoint` | 让 AI 连到这个窗口（切换 MCP 端点主导；点底栏「AI」那格） |
 | `bastion.monitorDetails` | 性能监控详情（点底栏 CPU / 内存 / 网络三格） |
+| `bastion.connectionDebug` | 连接调试日志（-v / -vv / -vvv）：卡在连接 / 认证 / MFA / 菜单时看「卡在哪一步、在等什么」 |
 
 ## 终端命名
 
@@ -1229,6 +1261,8 @@ AI 遇到需要人来的地方           →  你直接在终端里操作  →  
 - `bastion.sshConfigPath`：「从 ~/.ssh/config 导入档案」读哪个文件，默认 `~/.ssh/config`（只读）。
 - `bastion.proxy`：全局默认的本地代理（`socks5://127.0.0.1:7890` / `http://127.0.0.1:7891`）；档案里单独写 `proxy` 的以档案为准，写 `direct` 强制直连；留空 = 直连（见「经本地代理连接」）。
 - `bastion.downloadDir`：下载（`sz`）落盘目录；留空 = 工作区下 `.bastion-downloads/`（无工作区则 `~/.bastionshell/downloads/`）；AI 的 `bastion_pull` 落在同一个地方。
+- `bastion.debugLevel`：连接调试日志级别 `off`（默认）/ `v` / `vv` / `vvv`（等价 `ssh -v/-vv/-vvv`）；输出到「输出 → BastionShell」并写 `~/.bastionshell/logs/bastion-debug.log`；连接卡住时中途打开也能在 5 秒内看到等待心跳（见「连接卡住了？」）。
+- `bastion.verboseLog`：旧开关（保留兼容）：`true` 等价 `bastion.debugLevel = "vv"`（两者同时给取较大）；新需求请用 `bastion.debugLevel`。
 - `bastion.deployTerminalPolicy`：部署结束后会话终端的处理，默认 `closeSuccess`。
 - `bastion.mcpEnabled`：把会话工具通过 **MCP** 暴露给 AI，默认 `true`（装完即自动注册给 VS Code；关掉则端点不启动）。
 - `bastion.monitor.enabled` / `bastion.monitor.interval`：底栏性能监控（直连 Linux：CPU 折线 + 内存 + 网络）总开关（默认开）与采样间隔（默认 2000ms，1000–10000）。

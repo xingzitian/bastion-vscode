@@ -1,3 +1,37 @@
+## 0.4.21
+
+### 新增：连接调试 `-v / -vv / -vvv`（等价 `ssh -v/-vv/-vvv`）—— 卡住时看「卡在哪一步、在等什么」
+
+按 2026-12-23 反馈："加一个 -vvv 模式，这样我也方便去调试，看到底卡到哪里了"。
+
+**为什么单独一套**：原 `bastion.verboseLog` 只 gate 了 zmodem 几行；连接阶段（代理 / TCP / KEX / 认证 / MFA / 堡垒机菜单）卡住时是**静默**的 —— CLI 只有一行 `连接 user@host …`，扩展只有成功/失败几句，看不出在等谁、等了多久；而 `ssh -vvv` 的协议级日志平时又太吵。所以做成与 ssh 对齐的三级（只加日志，不改任何超时与连接流程）：
+
+- **`-v`｜阶段时间线 + 等待心跳**（最值钱）：
+  `▶ 连接 root@host:22（档案 x）` → `▶ 等 TCP 建连（host:22；上限 60s）` → `✔ TCP 建连（265ms）` → `▶ 等 SSH 握手（KEX / 算法协商）` → `✔ …` → `▶ 等 SSH 认证（密码认证；上限 60s）` → `✔ …` → `▶ 等 打开 shell 通道（PTY）` → `✔ …` → `▶ 等 shell 提示符（…；上限 8s）`（扩展侧还有 `▶ 等 菜单提示「主菜单」`、`▶ 等 用户输入密码（弹窗）` 等）；
+  进入等待超 5 秒，每 5 秒打 `⏳ 仍在等 X（已 12s / 上限 60s）`；超时/失败打 `✘ X 超时/失败（已 Ns）：原因`；嵌套等待（认证里的 MFA）**心跳只打最内层**；
+- **`-vv`｜细节**（`·` 行）：代理来源/隧道、认证方式（密码/私钥/agent）、服务器 banner、`keyboard-interactive` 提示数、MFA 等待、主机指纹、错误级别、重试次数；
+- **`-vvv`｜+ ssh2 协议级日志**（`ssh2> ` 前缀，约 70 行/次连接）：`Socket connected`、`Remote ident`、算法协商、认证方法尝试、服务端 debug 原文 —— 就是 `ssh -vvv` 的等价物；
+- **脱敏**：日志本身不写密码/口令/动态码；每行输出前还会把已知的密码/口令/动态码再抹成 `***`（长度 ≥3 的已知值）；ssh2 自身的 debug 也不含密码/密钥；
+- **卡住之后再开也行**：级别是动态读的 —— 连接卡着时改设置/跑命令，最多 5 秒就能看到等待心跳（`-vvv` 的 `ssh2>` 协议行要重连一次才挂上：ssh2 有 260 处 debug 回调，平时挂上等于白拼字符串）。
+
+**入口**
+
+- **扩展**：命令 **「BastionShell: 连接调试日志（-v / -vv / -vvv）…」**（QuickPick 选级别 / 打开输出面板 / 打开调试日志文件）+ 设置 `bastion.debugLevel: off|v|vv|vvv`；输出到「输出 → BastionShell」，同时落盘 `~/.bastionshell/logs/bastion-debug.log`（>5MB 轮转 `.1`）；
+  旧 `bastion.verboseLog: true` 兼容映射到 `-vv`（两者同时给取较大；命令里选「关闭」时若它还开着会一并关掉，否则「关闭」名不副实）；
+- **CLI / 桌面**：所有命令都认 `-v / -vv / -vvv`（`run` / `connect` / `serve` / `ui`；放命令前后都行、可叠加 `-v -v -v` = `-vvv`）+ 环境变量 `BASTIONSHELL_DEBUG=1|2|3|v|vv|vvv`（与旗标取较大；桌面壳/脚本透传用）；日志走 stderr（不污染终端 stdout）；`--exec` 的命令值哪怕叫 `-v` 也不会被当旗标摘掉；
+- 扩展侧菜单/弹窗等待也打了点：主菜单、「输目标机后」、选资产弹窗、等密码/私钥口令弹窗、等 shell 提示符 —— 卡在哪一步一眼可见（原有「菜单导航」日志保留）。
+
+**实现**：新增 `core/connectionDebug.ts`（级别解析 `-v/-vv/-vvv`/env、`stripDebugFlags`、`maskSecrets`、`DebugTracer`：相对耗时 `[+1234ms]`、等待心跳/嵌套暂停、`failActive` 收尾、`ssh()` 转发、`effectiveDebugLevel` 兼容旧设置）；扩展 `log.ts`（级别 + 落盘）、`connection.ts`（`connect/handshake/keyboard-interactive/ready/error/close` 事件打点 + MFA 等待）、`sessions.ts`（菜单/弹窗等待）、`extension.ts` / `configCmd.ts`（命令 + 设置同步）；CLI `engine/connect.ts`、`engine/session.ts`（等 shell 提示符）、`cli/main.ts`（旗标/环境变量/usage）；`package.json`（设置 + 命令 + activationEvents）。
+
+**测试**：新增 25 条用例：
+
+- `connectionDebug.test.ts`（13 条）：级别解析、`-v/-vv/-vvv` 叠加与 env、`stripDebugFlags`（`--exec -v` 保留）、脱敏、时间线/心跳/嵌套等待/超时/中途开级别/动态默认级别、`effectiveDebugLevel`；
+- `logDebug.test.ts`（6 条）：off 不落盘、落盘时间戳、`-vv` 门控（`logVerbose`/`logDebug`）、关闭后不写；
+- `connectionDebugCmd.test.ts`（4 条）：命令写设置、兼容旧 `verboseLog`、当前级别显示、打开面板/文件；
+- `connectionDebugSsh.test.ts`（3 条，本地假 SSH 服务器跑**真 ssh2 握手**）：阶段时间线 + MFA 等待 + `ssh2>` 行 + 密码/动态码不落日志；认证失败 `✘ SSH 认证 失败` 收尾；**只 accept 不回字节**的 TCP 服务器验证「卡住后中途开 `-v`，5 秒内出 `⏳ 仍在等 SSH 握手`」。
+
+真机 e2e（2026-12-23，`root@66.85.92.49`）**35/35 通过**：`run -v` 阶段行齐全且无 ssh2 行；`run -vvv` 73 行 ssh2（`Socket connected` / `Remote ident: SSH-2.0-OpenSSH_9.9` …）；`BASTIONSHELL_DEBUG=vv` 拒绝连接 → `✘ TCP 建连 失败（…）：…ECONNREFUSED`；假 socks5 只 accept 不回 → `⏳ 仍在等 经代理建立隧道（已 5s / 10s）` → `✘ 经代理建立隧道 超时（15.0s）：…握手超时（15s）`；全程未出现密码。
+
 ## 0.4.20
 
 ### 修复：性能监控在"看文件/不在会话终端"时还显示最后一个会话的资源

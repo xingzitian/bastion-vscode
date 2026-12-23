@@ -34,6 +34,7 @@ import {
   type AssetCandidate, type MenuHints, type MenuHintKey, type MenuStep
 } from './core/menu'
 import { log } from './log'
+import { DebugTracer } from './core/connectionDebug'
 import { sleep, nextSessionId, nextSessionNo, setLastBastionTerminal, setLastBastionProfile, setLastUnrecognizedScreen } from './state'
 import {
   ctx,
@@ -50,6 +51,9 @@ import {
 import { updateStatusBar, updateForwardSlot, updateReadOnlySlot } from './slots'
 import { refreshOverview } from './overview'
 
+/** 连接调试（-v/-vv/-vvv）用：卡在「等密码 / 等菜单提示 / 等选资产」时能看出在等谁、等了多久 */
+const menuDbg = new DebugTracer({ emit: (m) => log(m) })
+
 export interface ProfilePickItem extends vscode.QuickPickItem {
   profile?: ConnectionProfile
 }
@@ -58,6 +62,7 @@ export interface ProfilePickItem extends vscode.QuickPickItem {
 export async function ensureConnection(profile: ConnectionProfile): Promise<SharedConnection | undefined> {
   const existing = manager.get(profile)
   if (existing) {
+    menuDbg.info(2, `复用已有连接：${profile.name}（免 MFA）`)
     setLastBastionProfile(profile)
     attachReconnectNotice(existing, profile)
     return existing
@@ -68,14 +73,21 @@ export async function ensureConnection(profile: ConnectionProfile): Promise<Shar
   if (profile.authMethod === 'password') {
     password = await getPassword(ctx, profile.name)
     if (!password) {
+      const w = menuDbg.wait(1, '用户输入密码（弹窗）', { detail: `档案 ${profile.name}；密码只留在内存` })
       const p = await vscode.window.showInputBox({
         prompt: `密码（${profile.username}@${profile.host}）`,
         password: true,
         ignoreFocusOut: true
       })
-      if (p === undefined) return undefined
+      if (p === undefined) {
+        w.fail('用户取消')
+        return undefined
+      }
+      w.ok('已输入')
       password = p
+      const sw = menuDbg.wait(1, '用户选择是否保存密码（弹窗）', { detail: '保存到本机（加密）/ 不保存' })
       const save = await vscode.window.showQuickPick(['不保存', '保存到本机（加密）'], { placeHolder: '是否保存密码？' })
+      sw.ok(save ?? '取消（不保存）')
       if (save === '保存到本机（加密）') {
         await savePassword(ctx, profile.name, password)
       }
@@ -87,16 +99,23 @@ export async function ensureConnection(profile: ConnectionProfile): Promise<Shar
     if (savedPass !== undefined) {
       passphrase = savedPass
     } else {
+      const w = menuDbg.wait(1, '用户输入私钥口令（弹窗）', { detail: `档案 ${profile.name}；无口令直接回车` })
       const p = await vscode.window.showInputBox({
         prompt: '私钥口令（无则直接回车）',
         password: true,
         ignoreFocusOut: true
       })
-      if (p === undefined) return undefined
+      if (p === undefined) {
+        w.fail('用户取消')
+        return undefined
+      }
+      w.ok(p ? '已输入口令' : '空口令（无口令私钥）')
       passphrase = p
+      const sw = menuDbg.wait(1, '用户选择是否保存私钥口令（弹窗）', { detail: '保存到本机（加密）/ 不保存' })
       const saveIt = await vscode.window.showQuickPick(['不保存', '保存到本机（加密）'], {
         placeHolder: '是否保存私钥口令？（保存后不再问）'
       })
+      sw.ok(saveIt ?? '取消（不保存）')
       if (saveIt === '保存到本机（加密）') await savePassphrase(ctx, profile.name, passphrase)
     }
   }
@@ -326,6 +345,12 @@ export async function menuStep(
   mark?: ScreenMark
 ): Promise<boolean> {
   const t0 = Date.now()
+  // 调试（-v）：卡在菜单这一步时，日志里能看出「正在等哪个提示、等了多久」；
+  // 等待超过 5 秒会打「⏳ 仍在等 等菜单提示「…」（已 Ns）」心跳（与连接阶段同一套）。
+  const w = menuDbg.wait(1, `菜单提示「${step.label}」`, {
+    detail: `规则 ${step.key}；认出提示后立刻继续`,
+    timeoutMs: step.timeoutMs
+  })
   if (step.settleMs > 0) await sleep(step.settleMs) // 先静置，避免把刚敲进去的回显误当提示
   const sources = sourcesOf ? sourcesOf(hints) : hints[step.key]
   const re = hintsToRegexes(sources)
@@ -340,6 +365,7 @@ export async function menuStep(
   const first = mark ? term.readSince(m, 40) : step.includeBuffered ? term.getTail(40) : ''
   if (first && matched(first)) {
     log(`菜单导航「${step.label}」命中提示文本（${Date.now() - t0}ms，画面已经在手上）`)
+    w.ok('画面已经在手上')
     return true
   }
 
@@ -347,9 +373,11 @@ export async function menuStep(
   await term.settleScreen(m, { firstMs, quietMs: 700, maxMs: firstMs + 6000 })
   if (matched(term.readSince(m, 40))) {
     log(`菜单导航「${step.label}」命中提示文本（${Date.now() - t0}ms）`)
+    w.ok()
     return true
   }
   // 认不出来：退回固定等待，等价于改造前的行为 —— 最坏情况不会更差
+  w.fail(`没认出提示；退回固定等待 ${step.fallbackMs}ms`, { timedOut: true })
   log(`菜单导航「${step.label}」未识别到提示，退回固定等待 ${step.fallbackMs}ms`)
   dumpScreenForHints(term, step.key, term.readSince(m, 25))
   if (step.fallbackMs > 0) await sleep(step.fallbackMs)
@@ -455,7 +483,13 @@ export async function openSessionToHost(
   for (let round = 0; round < 3; round++) {
     const tWait = Date.now()
     const judge = (text: string): MenuHintKey | null => judgeAfterHost(text, hints, selectUser)
+    const wAfter = menuDbg.wait(1, '「输目标机后」的菜单/提示符', {
+      detail: '资产列表 / 选用户 / shell 提示符 / 又回到输 IP',
+      timeoutMs: AFTER_HOST_TIMING.timeoutMs
+    })
     const { hit, screen } = await awaitScreen(term, mark, judge, AFTER_HOST_TIMING.timeoutMs)
+    if (hit) wAfter.ok(`命中「${hit}」`)
+    else wAfter.fail('没认出提示；按兜底继续', { timedOut: true })
     matchedKey = hit
     if (hit) {
       // 打出耗时：有些堡垒机查资产库很慢，这个数字能直接说明「菜单到底多久才出来」
@@ -534,6 +568,9 @@ export interface AssetPicked {
  */
 async function askAssetId(host: string, candidates: AssetCandidate[], why: string): Promise<string | undefined> {
   log(`菜单导航「选资产」：${why} —— 弹窗让用户选`)
+  const wAsk = menuDbg.wait(1, '用户在弹窗里选资产', {
+    detail: '人选弹窗（QuickPick / 输入框）；拿不准可按 Esc，然后在终端里手动选'
+  })
   if (candidates.length > 0) {
     const items = candidates.map((a) => {
       const desc: string[] = []
@@ -552,6 +589,7 @@ async function askAssetId(host: string, candidates: AssetCandidate[], why: strin
       placeHolder: '选哪一条？拿不准就按 Esc，然后自己在终端里选',
       ignoreFocusOut: true
     })
+    wAsk.ok(pick ? `选了 ${pick.assetId}` : '取消（Esc）')
     return pick?.assetId
   }
   const typed = await vscode.window.showInputBox({
@@ -560,6 +598,7 @@ async function askAssetId(host: string, candidates: AssetCandidate[], why: strin
     ignoreFocusOut: true,
     validateInput: (v) => (/^\s*\d+\s*$/.test(v) ? undefined : '资产 ID 一般是数字')
   })
+  wAsk.ok(typed ? `输入了 ${typed.trim()}` : '取消（Esc）')
   return typed?.trim()
 }
 
