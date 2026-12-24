@@ -23,9 +23,11 @@ import { fetchSecret } from '../core/secretLookup'
 import { parseDebugLevelFromArgv, setDefaultDebugLevel, stripDebugFlags } from '../core/connectionDebug'
 import { startTermServer } from './termServer'
 import { startUiServer } from './uiServer'
+import { buildExtraRoutes } from './extraRoutes'
+import { configDir } from '../core/config'
 
 /** CLI 版本：跟扩展同号（同一份 core），先硬编码，发版时一起改 */
-const VERSION = '0.4.22-cli'
+const VERSION = '0.4.23-cli'
 
 /** 父进程还活着吗（Windows 上 signal 0 也能用） */
 export function isAlive(pid: number): boolean {
@@ -63,6 +65,13 @@ export function parseHostKeyPolicy(argv: string[]): 'off' | 'known_hosts' | 'str
   return v === 'off' || v === 'strict' ? v : 'known_hosts'
 }
 
+/**
+ * 本地 SSH 代理（SOCKS5 / HTTP CONNECT）：`--proxy socks5://127.0.0.1:7890`。
+ * 所有命令（run / connect / serve / ui）都认，优先级高于档案 proxy 与全局设置。
+ *
+ * ⚠️ 0.4.23 起 `ui` 的 `--proxy` 也按这个定义（本地 SSH 代理，界面开的会话也走它）；
+ * 桌面 Go 壳那条「反向代理地址」改用 `--shell-base`（见 `cmdUi`）。
+ */
 function parseProxyArg(argv: string[]): string | undefined {
   const i = argv.indexOf('--proxy')
   const v = i >= 0 ? (argv[i + 1] ?? '').trim() : ''
@@ -100,6 +109,9 @@ function usage(): void {
       '                                        --print-endpoint：打印机器可读端点行（宿主写端点文件）',
       '                                        --host-key=known_hosts|strict|off（默认 known_hosts：首次记录、之后必须一致）',
       '                                        --known-hosts <路径>（默认 ~/.ssh/known_hosts）',
+      '  bastionshell ui [--port 18090] [--shell-base http://127.0.0.1:18091]   （桌面薄壳的界面后端）',
+      '                                        --shell-base：Go 壳反向代理地址（桌面内部用，不是本地 SSH 代理）',
+      '                                        --proxy：本地 SSH 代理（所有命令通用；界面开的会话也走它）',
       '',
       '连接调试（所有命令都认；只加日志，不改超时与连接流程）：',
       '  -v / -vv / -vvv                       等价 ssh -v/-vv/-vvv；可叠加（-v -v -v = -vvv）',
@@ -461,8 +473,14 @@ async function cmdServe(names: string[], mcpFile?: string, mcpPort?: number): Pr
 /**
  * `ui`：只跑「界面后端」—— 把桌面 React 界面要的 HTTP + WS 协议实现在这个进程里。
  *
- * 用法：bastionshell ui [--port 18090]
+ * 用法：bastionshell ui [--port 18090] [--shell-base http://127.0.0.1:18091] [--proxy socks5://…]
  * 然后把桌面界面的 API 地址指到它（默认就是 18090，所以界面不用改）。
+ *
+ * 两个「代理」别混：
+ *   - `--shell-base`：Go 壳反向代理地址（secret/upload/pick-files/credentials/verify-user/shell/
+ *     快捷命令/转发规则等壳能力转发给它）。桌面 `shell_cli.go` 启动时传它。
+ *     ⚠️ 0.4.23 前这个地址也叫 `--proxy` —— 和 0.4.13 的本地 SSH 代理撞名，导致桌面 UI 连不上机器。
+ *   - `--proxy`：本地 SSH 代理（SOCKS5 / HTTP CONNECT），界面开的会话也走它（与 run/connect/serve 一致）。
  */
 async function cmdUi(port: number | undefined, proxyBase?: string, mcpPort?: number, mcpFile?: string): Promise<number> {
   // 会话表 + MCP 都在这个进程里：界面开的会话对 AI 可见（统一核心：一份会话、一份语义）
@@ -552,6 +570,25 @@ async function cmdUi(port: number | undefined, proxyBase?: string, mcpPort?: num
     knownHostsFile: parseKnownHostsFile(process.argv),
     log,
     mcp: mcp ? { url: mcp.url, token: mcp.token, port: mcp.port, portFallback: mcp.portFallback, file: mcp.file } : undefined,
+    // 额外路由：部署（多阶段/报告/重跑）、传输历史、ssh-config 候选、监控 —— 契约见 DESKTOP-0.9.8-CONTRACT.md
+    extraRoutes: (() => {
+      const extra = buildExtraRoutes()
+      return (req, res, url) =>
+        extra(req, res, url, {
+          profiles: loadProfiles(),
+          secrets: async (name) => {
+            // 密码/口令优先 DPAPI 现取（proxyBase），其次 stdin 表；都没有 → 空串（由路由返回可读错误）
+            const live = liveSecret ? await liveSecret(name) : undefined
+            return live || passwordTable?.[name] || ''
+          },
+          proxy: parseProxyArg(process.argv),
+          hostKey: parseHostKeyPolicy(process.argv),
+          knownHostsFile: parseKnownHostsFile(process.argv),
+          log,
+          host,
+          sharedDir: configDir()
+        })
+    })(),
     hostSessions: () => host.sessionList(),
     onSession: ({ profile, session, client }) => {
       seq += 1
@@ -561,7 +598,11 @@ async function cmdUi(port: number | undefined, proxyBase?: string, mcpPort?: num
     }
   })
   log(`界面后端：http://127.0.0.1:${srv.port}/  （/api/profiles、/api/mcp-info、WS /ws）`)
-  log('壳能力（secret/upload/pick-files/shell、快捷命令与转发规则）由 Go 18091 提供，其余全在这一个进程里。Ctrl-C 退出。')
+  log(
+    proxyBase
+      ? `壳能力（secret/upload/pick-files/credentials/verify-user/shell、快捷命令与转发规则）由 Go 壳后端 ${proxyBase} 提供，其余全在这一个进程里。Ctrl-C 退出。`
+      : '未配置 --shell-base：壳能力（/api/secret、/api/upload 等）会返回 501。Ctrl-C 退出。'
+  )
   const shutdown = async (): Promise<void> => {
     try {
       await mcp?.close()
@@ -617,13 +658,11 @@ async function main(): Promise<number> {
       if (rest[i] === '--port') {
         const n = Number(rest[++i])
         port = Number.isFinite(n) ? n : undefined
-      } else if (rest[i] === '--proxy') {
+      } else if (rest[i] === '--shell-base') {
+        // Go 壳反向代理地址（secret/upload/pick-files/forwards/credentials/verify-user 转给它）。
+        // ⚠️ 以前这里叫 `--proxy`，0.4.13 起 `--proxy` 归「本地 SSH 代理」，两者语义冲突；
+        // 0.4.23 起分开：`--proxy` = 本地代理（界面开的会话也走它），`--shell-base` = Go 壳地址。
         proxyBase = rest[++i]
-      } else if (rest[i] === '--mcp-port') {
-        const n = Number(rest[++i])
-        mcpPort = Number.isFinite(n) ? n : undefined
-      } else if (rest[i] === '--mcp-file') {
-        mcpFile = rest[++i]
       } else if (rest[i] === '--mcp-port') {
         const n = Number(rest[++i])
         mcpPort = Number.isFinite(n) ? n : undefined
@@ -651,6 +690,12 @@ async function main(): Promise<number> {
       }
       if (a === '--parent-pid') {
         i++ // 值不能当档案名
+        continue
+      }
+      // 带值的全局参数（本地代理 / 主机指纹策略）：值不能当档案名
+      // （桌面 ⚡/🗂 启动 serve 时会追加 `--proxy <url>`；漏了这行会把 socks5://… 当成档案名 → 起不来）
+      if (a === '--proxy' || a === '--host-key' || a === '--known-hosts') {
+        i++
         continue
       }
       if (a.startsWith('--')) continue

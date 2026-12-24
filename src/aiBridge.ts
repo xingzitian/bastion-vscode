@@ -16,7 +16,7 @@ import { getProfiles } from './profiles'
 import { getHabits, resolvePrivilege, habitsForAI } from './core/habits'
 import { isWaitingForPassword, resolvePasswordPrompts } from './core/recognize'
 import { log } from './log'
-import { recordSftpTransfer } from './transfer'
+import { recordSftpOutcome } from './core/transferHistory'
 import { firstInputValue, isSecretPrompt } from './core/mrt'
 import { formatSelfTestTable, runSelfTest } from './core/selfTest'
 import { isRecentlyClosedSession, rememberClosedSession } from './core/closedSessions'
@@ -1021,15 +1021,6 @@ export async function pullFile(input: {
   return out.message
 }
 
-/** AI 的临时文件目录（writeTextRemote / readTextRemote 用 mkdtemp 建的，用完即删） */
-function aiTempKind(p: string | undefined): 'write' | 'read' | null {
-  if (!p) return null
-  const dir = path.basename(path.dirname(p))
-  if (dir.startsWith('bastion-write-')) return 'write'
-  if (dir.startsWith('bastion-read-')) return 'read'
-  return null
-}
-
 /**
  * AI 侧一次 SFTP 传输落账。
  *
@@ -1037,41 +1028,34 @@ function aiTempKind(p: string | undefined): 'write' | 'read' | null {
  * 以前 `bastion_write` / `bastion_push` / `bastion_pull` / `bastion_read` **全都不进传输历史**
  * （2026-12-22 反馈修）。临时文件（write/read 用完即删）不记 localPath、不给重试；
  * `bastion_push` 失败且源文件还在 → 给重试菜单；`unsupported`（通道打不开）不记，让回退的 rz 去记。
+ *
+ * 规则本身统一收在 `core/transferHistory.recordSftpOutcome`（扩展终端 / CLI / 桌面共用同一份），
+ * 这里只负责把 `sftpPut` / `sftpGet` 的结果递过去。
  */
-function recordAiSftp(r: {
-  direction: 'send' | 'receive'
-  localPath?: string
-  remotePath?: string
-  bytes?: number
-  ok: boolean
-  error?: string
-  skipped?: boolean
-  startedAt: number
-}): void {
-  const endedAt = Date.now()
-  const kind = aiTempKind(r.localPath)
-  const fileName = r.remotePath
-    ? path.posix.basename(r.remotePath)
-    : r.localPath
-      ? path.basename(r.localPath)
-      : '未命名文件'
-  const notes: string[] = []
-  if (kind === 'write') notes.push('AI 写入（bastion_write）：内容走传输通道写入，本机无源文件，不能重试')
-  if (kind === 'read') notes.push('AI 读取（bastion_read）：先落到临时文件再读出，已清理')
-  if (r.skipped) notes.push('远端已有同大小文件，跳过（未重传）')
-  const hideLocal = kind === 'write' || kind === 'read'
-  recordSftpTransfer({
+function recordAiSftp(
+  r: {
+    direction: 'send' | 'receive'
+    localPath?: string
+    remotePath?: string
+    bytes?: number
+    ok: boolean
+    error?: string
+    skipped?: boolean
+    startedAt: number
+  },
+  profile?: string
+): void {
+  recordSftpOutcome({
     direction: r.direction,
-    name: fileName,
-    ok: r.ok,
+    localPath: r.localPath,
+    remotePath: r.remotePath,
     bytes: r.bytes,
-    ...(r.remotePath ? { remotePath: r.remotePath } : {}),
-    ...(hideLocal || !r.localPath ? {} : { localPath: r.localPath }),
-    ...(r.ok ? {} : { error: r.error ?? '未知原因' }),
-    ...(notes.length > 0 ? { note: notes.join('；') } : {}),
-    ...(r.direction === 'send' && !r.ok && r.localPath && !hideLocal ? { retryPaths: [r.localPath] } : {}),
+    ok: r.ok,
+    error: r.error,
+    skipped: r.skipped,
+    profile,
     startedAt: r.startedAt,
-    endedAt
+    endedAt: Date.now()
   })
 }
 
@@ -1082,6 +1066,8 @@ function recordAiSftp(r: {
  * 没有就自动降级（见 transferPath）。
  */
 export function transferSessionOf(term: BastionTerminal, name: string): TransferSession {
+  // 历史里记档案名（桌面面板展示/筛选用）；测试桩没有 profile → 退回会话名
+  const profileName = term.profile?.name || name
   return {
     name,
     exec: (cmd) => term.exec(cmd, {}),
@@ -1107,7 +1093,7 @@ export function transferSessionOf(term: BastionTerminal, name: string): Transfer
           error: r.ok ? undefined : r.message,
           skipped: r.skipped,
           startedAt
-        })
+        }, profileName)
       }
       return r
     },
@@ -1123,7 +1109,7 @@ export function transferSessionOf(term: BastionTerminal, name: string): Transfer
           ok: r.ok,
           error: r.ok ? undefined : r.message,
           startedAt
-        })
+        }, profileName)
       }
       return r
     },

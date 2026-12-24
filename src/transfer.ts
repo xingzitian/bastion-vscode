@@ -1,9 +1,16 @@
 import * as vscode from 'vscode'
 import * as path from 'path'
 import { ZmodemEventPayload } from './core/zmodem'
-import { readJsonFile, writeJsonFile } from './core/config'
+import {
+  clearTransferHistory as clearTransferHistoryFile,
+  onTransferHistoryChange,
+  readTransferHistory,
+  recordTransferHistory,
+  TRANSFER_FILE,
+  TRANSFER_HEADER,
+  type TransferRecord
+} from './core/transferHistory'
 import { setSlot, flashSlot, clearSlot, fmtBytes, fmtDuration, fmtSpeed, progressBar } from './status'
-import { log } from './log'
 
 /**
  * 传输追踪：把 zmodem 的进度事件接成人能看的东西。
@@ -13,64 +20,18 @@ import { log } from './log'
  *   - 进行中 → 状态栏实时进度（百分比 + 速率 + 剩余时间）
  *   - 结束   → 状态栏回执 + 写进历史文件
  *   - 失败   → 可在「传输历史」视图里右键重试（仅上传；下载重试需要远端原始命令，不做）
+ *
+ * 0.4.23 起**持久化/记录规则**下沉到 `core/transferHistory`（扩展 / CLI / 桌面共用同一份
+ * `~/.bastionshell/transferHistory.jsonc`）；这里只保留状态栏进度、树视图与 zmodem 事件适配。
  */
 
-export interface TransferRecord {
-  id: string
-  direction: 'send' | 'receive'
-  name: string
-  bytesSent: number
-  bytesTotal: number
-  /** 本地文件绝对路径：上传是源文件，下载是落盘目标（AI 写入/读取的临时文件不记，见 note） */
-  localPath?: string
-  /** 远端文件绝对路径（SFTP 传输会记；zmodem 的旧记录可能没有） */
-  remotePath?: string
-  /** 上传用：要重试就把这批文件再传一次（只有本地源文件还在的才给） */
-  retryPaths?: string[]
-  ok: boolean | null
-  error?: string
-  startedAt: number
-  endedAt?: number
-  /** 平均速率（字节/秒） */
-  speed?: number
-  /** 走哪条通道：sftp / rz / sz（旧版只记 zmodem 的记录没有这个字段） */
-  method?: 'sftp' | 'rz' | 'sz'
-  /** 备注（例如「AI 写入：本机无源文件」「远端已有同大小文件，跳过」） */
-  note?: string
-}
+// 对外导出保持不变（现有 import 不改）：记录类型/文件名/说明头都在 core 里。
+export { TRANSFER_FILE, TRANSFER_HEADER }
+export type { TransferRecord }
 
-export const TRANSFER_FILE = 'transferHistory.jsonc'
-
-export const TRANSFER_HEADER = [
-  '// ============================================================',
-  '// BastionShell 传输历史',
-  '// ------------------------------------------------------------',
-  '// 这个文件由扩展自动维护（每次上传/下载结束后写入一条），',
-  '// 一般不用手改；删掉整个文件等于清空历史。',
-  '// ------------------------------------------------------------',
-  '// 字段说明：',
-  '//   direction  "send"=上传  "receive"=下载',
-  '//   name       文件名',
-  '//   bytesSent  实际传输字节数',
-  '//   bytesTotal 文件总字节数',
-  '//   localPath  本地路径（上传是源文件，下载是落盘位置；AI 写入/读取的临时文件不记）',
-  '//   remotePath 远端路径（SFTP 会记；旧记录可能没有）',
-  '//   method     通道：sftp / rz / sz（旧记录没有这个字段 = zmodem）',
-  '//   note       备注（AI 写入/读取、跳过同大小文件等）',
-  '//   ok         true=成功 false=失败',
-  '//   error      失败原因（成功时没有这个字段）',
-  '//   startedAt / endedAt  起止时间（毫秒时间戳）',
-  '//   speed      平均速率（字节/秒）',
-  '// ============================================================'
-].join('\n')
-
-/** 历史条数上限：只保留最近这些条，避免文件无限长 */
-const MAX_HISTORY = 200
 /** 进度首次上报前至少要有这点数据，否则速率/剩余时间会乱跳 */
 const MIN_SAMPLE_MS = 400
 
-let history: TransferRecord[] = []
-let loaded = false
 /** 进行中的传输：transferId -> 记录 */
 const active = new Map<string, TransferRecord>()
 /** 当前这批上传的本地文件路径（zmodem 的 start 事件只给文件名，要靠它反查完整路径） */
@@ -78,15 +39,9 @@ let pendingUploadPaths: string[] = []
 
 let treeProvider: TransferHistoryProvider | null = null
 
-function ensureLoaded(): void {
-  if (loaded) return
-  loaded = true
-  history = readJsonFile<TransferRecord[]>(
-    TRANSFER_FILE,
-    [],
-    (v): v is TransferRecord[] => Array.isArray(v) && v.every((x) => !!x && typeof x === 'object' && typeof (x as TransferRecord).name === 'string')
-  )
-}
+// 任何入口（zmodem 结束 / SFTP 记录 / 清空）写历史后都刷新树视图 —— 监听放在 core，
+// 这样 `aiBridge.ts` / `terminal.ts` 直接调 core 记录时树也会即时刷新。
+onTransferHistoryChange(() => treeProvider?.refresh())
 
 /** 上传前登记这批文件，供 start 事件反查本地路径（上传是顺序的，所以一个变量就够） */
 export function beginUpload(paths: string[]): void {
@@ -147,20 +102,10 @@ function renderSlot(): void {
   setSlot('transfer', { text, tooltip: renderTooltip(r, now), command: 'bastion.showOverview' })
 }
 
-function persist(): void {
-  ensureLoaded()
-  if (history.length > MAX_HISTORY) history = history.slice(0, MAX_HISTORY)
-  try {
-    writeJsonFile(TRANSFER_FILE, history, TRANSFER_HEADER)
-  } catch (e) {
-    log(`写入传输历史失败: ${(e as Error).message}`)
-  }
-}
-
 function finish(r: TransferRecord, ok: boolean, error?: string): void {
   const now = Date.now()
   r.ok = ok
-  r.error = error
+  r.error = ok ? undefined : error
   r.endedAt = now
   // 小文件几毫秒就传完，样本太短算不出有意义的速率 —— 存 0 会让历史里出现
   // 没意义的「0 B/s」。直接不写这个字段（JSON.stringify 会丢掉 undefined）。
@@ -169,9 +114,8 @@ function finish(r: TransferRecord, ok: boolean, error?: string): void {
   active.delete(r.id)
   renderSlot()
 
-  history.unshift(r)
-  persist()
-  treeProvider?.refresh()
+  // 持久化交给 core（树刷新由 core 的变更通知触发）
+  recordTransferHistory(r)
 
   const verb = r.direction === 'send' ? '上传' : '下载'
   if (ok) {
@@ -277,6 +221,8 @@ export function trackTransfer(p: ZmodemEventPayload): void {
 
 /** SFTP 通道的传输记录输入（人类拖拽上传 / AI 的 push/write/read/pull 都走这里） */
 export interface SftpTransferInput {
+  /** 档案名（新调用方一般直接走 core 的 `recordSftpOutcome`；这里保留兼容） */
+  profile?: string
   direction: 'send' | 'receive'
   name: string
   ok: boolean
@@ -305,37 +251,32 @@ export interface SftpTransferInput {
  * 不闪状态栏（SFTP 很快，且 AI 写入可能很频繁）；只进历史 + 刷新视图 + 落盘。
  */
 export function recordSftpTransfer(i: SftpTransferInput): void {
-  ensureLoaded()
   const now = Date.now()
   const startedAt = i.startedAt ?? now
   const endedAt = i.endedAt ?? now
   const bytes = Math.max(0, Math.round(i.bytes ?? 0))
-  const r: TransferRecord = {
+  recordTransferHistory({
     id: `sftp-${i.direction}-${now}-${Math.random().toString(36).slice(2, 8)}`,
     direction: i.direction,
     name: i.name || '未命名文件',
+    ok: i.ok,
     bytesSent: bytes,
     bytesTotal: Math.max(bytes, Math.round(i.bytesTotal ?? bytes)),
     ...(i.localPath ? { localPath: i.localPath } : {}),
     ...(i.remotePath ? { remotePath: i.remotePath } : {}),
     ...(i.retryPaths && i.retryPaths.length > 0 ? { retryPaths: i.retryPaths } : {}),
-    ok: i.ok,
     ...(i.ok ? {} : { error: i.error ?? '未知原因' }),
     startedAt,
     endedAt,
     method: 'sftp',
+    ...(i.profile ? { profile: i.profile } : {}),
     ...(i.note ? { note: i.note } : {})
-  }
-  const sp = speedOf(r, endedAt)
-  if (sp > 0) r.speed = sp
-  history.unshift(r)
-  persist()
-  treeProvider?.refresh()
+  })
 }
 
 export function getTransferHistory(): TransferRecord[] {
-  ensureLoaded()
-  return history.slice()
+  // 每次读盘：扩展/CLI/桌面可能同时写同一份文件（进程内缓存会看到旧数据）
+  return readTransferHistory()
 }
 
 /** 进行中的传输（总览面板要显示实时进度条） */
@@ -344,10 +285,8 @@ export function getActiveTransfers(): TransferRecord[] {
 }
 
 export function clearTransferHistory(): void {
-  history = []
   active.clear()
-  persist()
-  treeProvider?.refresh()
+  clearTransferHistoryFile()
   clearSlot('transfer')
 }
 

@@ -1,3 +1,68 @@
+## 0.4.23
+
+### 桌面版 0.9.8 全量对齐（配套版）：`--proxy` 撞名修复 + 共享部署任务/报告 + CLI 部署引擎 + 传输历史/ssh-config/监控下沉
+
+按 2026-12-24 反馈："桌面版同步进度……剩下的全部跟上，版本号直接进到 0.9.8"；确认：`--proxy` 归本地 SSH 代理（Go 壳地址改名）、部署任务/报告统一到共享目录、rsync 不含、WSL 构建。桌面侧改动见 `bastion-shell` 的 CHANGELOG 0.9.8；本版是配套的扩展/CLI 侧（桌面 0.9.8 内置的 `bastion-cli` 由本仓库构建）。
+
+**修复：`--proxy` 撞名（0.4.13 起的回归）**
+
+- 0.4.13 给所有命令加本地 SSH 代理 `--proxy` 后，桌面薄壳仍用 `ui --proxy http://127.0.0.1:18091` 传 Go 壳反向代理地址 → `cmdUi` 把 Go 壳端口当成本地 SSH 代理，桌面 UI 开的所有会话都去 Go 壳端口做 CONNECT（实测 `拒绝 CONNECT 127.0.0.1:1（HTTP 502）`）→ 桌面 UI 连不上任何机器。
+- 0.4.23：**`--proxy` 统一定义为本地 SSH 代理**（`run/connect/serve/ui` 一致；`ui` 的会话也走它）；Go 壳反向代理地址改名 **`--shell-base`**（`ui --shell-base http://127.0.0.1:18091`）；桌面 `shell_cli.go` 同步改。桌面旧发行副本自带旧 CLI 不受影响；旧开发 exe + 新 CLI 需同步改参数。
+- `serve` 参数解析也修了：`--proxy` / `--host-key` / `--known-hosts` 的值不再被当成档案名（桌面 ⚡/🗂 追加 `--proxy <url>` 时会踩到）；`ui` 日志按 `--shell-base` 是否配置打印壳能力来源。
+- 测试：`cliUiProxy.test.ts`（4 条，真 CLI 子进程 + 假 Go 壳/假代理）：`--shell-base` 走壳、`--proxy` 走本地代理；只给 `--shell-base` 时直连；旧写法 `--proxy <Go壳>` 不再被当壳地址；control 报文里的档案 `proxy` 生效、`direct` 强制直连。
+
+**共享部署任务与报告（扩展 ↔ 桌面 ↔ CLI）**
+
+- 任务：`~/.bastionshell/deploy-tasks/*.jsonc`（`core/deployStore.ts`：解析/模板/增删/`uniqueTaskId`/`validateTaskId`/`addUploadToTaskText`/迁移，纯 Node）；`src/deploy.ts` 变薄封装（`DeployTask` 仍带 `uri`）。
+  - 扩展现有 `<globalStorage>/tasks` 首次列任务时**非破坏复制**到共享目录（旧文件保留）；共享目录里老 `.json` 仍迁成带说明头 `.jsonc`（先写新→验证→删旧）；`globalState` 旧任务也写到共享目录。
+- 报告：`~/.bastionshell/deploy-reports/`（`deploy-*.md` + 同名 `.json` + `last.json` 指针）；旧 `<globalStorage>/reports` 在共享无 `last.json` 时非破坏复制并把指针改写到共享副本；`writeDeployReport` 改为直接 fs 落共享目录。
+- 报告 HTML 抽到 `core/deployReportView.ts`（`toReportView`/`sortHostsForPanel`/`buildReportHtml(csp, view, {mode:'vscode'|'desktop'})`）：`desktop` 模式不用 `acquireVsCodeApi`、改用 `window.parent.postMessage({source:'bastion-deploy-report', ...})`、隐藏「发给 AI / 打开 Markdown」只留「重跑这台」、自带深色兜底 CSS（iframe 里没有 `--vscode-*` 变量）；根 `deployReportView.ts` 保留 VS Code Webview 外壳并 re-export。
+- **修 0.4.22 的 legacy 计数不一致**：旧单阶段任务的结果不再带 `stageIndex`（0.4.22 里无条件带 → 报告头部按「项」、`last.json` 按「台」不一致）；现在旧任务统一按「台」/旧排版，多阶段才「阶段 × 主机」计「项」；CLI 引擎同样按此实现。
+- 测试：`deploySharedReport.test.ts`（2：旧报告迁移+指针改写、新报告落共享/侧车/last.json/unit=项）；`deploy.test.ts` +7（共享目录、旧扩展目录迁移/不覆盖、`.json` 迁移、`checkTaskJsonSyntax`/`validateTaskId`/`uniqueTaskId`/`writeTaskText`/`readTaskById`/`deleteTaskFile`）；`deployReportView.test.ts` +2（desktop/vscode 两种 HTML）。
+
+**CLI/core 部署引擎 + `/api/deploy/*`（桌面部署页的后端）**
+
+- 新 `src/engine/bastionNav.ts`：headless 堡垒机菜单自动走（`core/menu` 纯函数 + `EngineSession`：等主菜单 → 输目标机 → 资产表/`assetId`/`assetPolicy` → 选用户/`userChoice` → 等 shell 提示符；超时给出屏幕尾部与 hints 提示；假 `ShellChannel` 抓屏单测 25 条）。
+- 新 `src/engine/zmodemUpload.ts`：`EngineSession` 上的 `rz` 上传（`core/zmodem` controller + `NodeFsZmodemIo`；覆盖模式 skip/overwrite/rename；与 `terminal.upload` 同语义；单测 12 条；本地 WSL 测试台真机验过 `rz` 上传）。
+- 新 `src/engine/deployEngine.ts` / `deployTransport.ts` / `deployReportStore.ts`、`src/cli/deployService.ts` / `deployRoutes.ts`：按 0.4.22 多阶段语义执行（阶段顺序/跨档案/引用/`onlyHosts` 重跑/失败拦后续/`continueOnError`/同 `(档案,主机)` 复用会话/停止跑完当前这台/跳过原因/高危确认/单飞）；直连 SFTP（失败回退 rz）、堡垒机 bastionNav + zmodem；结果结构同扩展（`HostResult`/`StepResult`/`RunStageInfo`/`DeployRun`）；报告落共享 `deploy-reports/`（md + sidecar + `last.json`）。
+- `ui` 路由（`extraRoutes.ts` + `routeCtx.ts`，`main.ts` 组装 ctx：profiles 现读、secrets 优先 DPAPI 再 stdin、`--proxy`/`--host-key`/`--known-hosts`）：
+  `GET /api/deploy/tasks`、`GET /api/deploy/task?id=`、`POST /api/deploy/task`、`DELETE /api/deploy/task?id=`、`GET /api/deploy/template`、`POST /api/deploy/run`、`GET /api/deploy/status`、`POST /api/deploy/stop`、`GET /api/deploy/report/latest`、`POST /api/deploy/rerun`。
+  任务列表返回 `targets`（去重主机数组）/`targetCount`/`stages`/`profileIds`/`errors`/`warnings`/`running`/`lastReport`；校验错误 400、运行中 409、高危未确认 200 `{ok:false,needConfirm:true,dangerous:[{stage,stageName,label,hits,detail}]}`。
+- 测试：`deployEngine.test.ts`（47）+ `deployApi.test.ts`（17）覆盖计划/门控/停止/跳过/报告/任务 CRUD/状态机/路由（不连真机）。真机 e2e 脚本 `C:/Temp/deploy-engine-e2e.cjs`（70 项）与 `zmodem-upload-e2e.cjs`（14 项），用本地 WSL sshd 测试台（`127.0.0.1:2222`，`bastiontest`，key-only，有 lrzsz；临时 shared/HOME/known_hosts）：
+  - 多阶段跨档案真机执行（4/4 项）、报告 view+desktop html+md 一致、md/sidecar(`taskUri`)/`last.json`、`tasks.lastReport` 摘要；
+  - SFTP 上传落**会话当前目录** + md5 + 远端实存；同档案跨阶段复用（`cd`/`export` 保留）；跨档案 B 新会话（`pwd=home`、FLAG 空）；引用任务展开/`fromTask`/报告「来自任务」；
+  - 失败拦后续（`false` → B skipped「上一阶段（阶段 1「A 失败」）失败，未执行」+ B 文件 ABSENT）；`continueOnError`；停止（sleep 中 stop → 当前这台跑完、阶段 2 skipped「用户手动停止，未执行」、`finished.stopped=true`、`running.stopping`）；单飞 409；rerun（`taskUri` 重读、日志 RUN1,RUN2、未知主机 400）；删除任务；
+  - 高危确认（共享 `dangerRules.jsonc` 自定义规则 → `needConfirm` 不启动 → `confirm:true` 才跑；危险命令未执行）；
+  - rz 上传：强制 `BASTIONSHELL_DEPLOY_FORCE_RZ=1` 真机验 `skip`（重复上传 skip 不算失败、脚本照跑）与 `overwrite`（`rz -y` 真覆盖 md5 更新）；独立 `zmodem-upload-e2e.cjs` 14/14（文本 + 64KB 二进制 md5 一致、skip/overwrite、通道还原、上传后紧接 exec 正常、cwd 保持）。
+
+**杂项下沉（桌面也能用同一套数据）**
+
+- `core/transferHistory.ts`（新）：传输历史读写/记录/清空/`onTransferHistoryChange`/`recordSftpOutcome`（旧 `transferHistory.json` 自动迁 `.jsonc`；坏文件 `.bak`；200 条上限；AI write/read 临时路径不留重试；`skipped` 自动备注）。扩展 `transfer.ts`/`aiBridge.ts`/`terminal.ts` 改为调用它；CLI `host.ts` 的 push/pull/read/write 也记；`uiServer` 的 WS 上传/下载（`profile:'ui'`）也记。`GET /api/transfer-history`、`POST /api/transfer-history/clear`。（顺带修 `aiTempKind`/`fileNameOf` 对 Windows 反斜杠路径在 Linux/WSL 下的判断——WSL 全量测试发现并修复。）
+- `GET /api/ssh-config/candidates?path=`：只读解析 `~/.ssh/config`（复用 `core/sshConfig`），返回 candidates（`existing`/`notes`/auth 摘要）/skipped（ProxyJump 等）/existingNames/warnings；不写文件（桌面确认后走 Go `/api/profiles` 逐条写）。
+- `GET /api/monitor?profile=`（`cli/monitor.ts`）：仅直连档案、独立 SSH 连接、2s 缓存、30s 空闲自动断连、首次双快照；非 Linux/非直连/失败 → 200 `{ok:true,supported:false,error}`；缺参 400。监控 `--known-hosts`/`--host-key` 走 `ExtraRouteCtx`。
+- 测试：`transferHistory.test.ts`（17）、`miscRoutes.test.ts`（15）、`cliTransferRecord.test.ts`（4）。
+
+**`uiServer` / control 报文（桌面代理、agent、密钥）**
+
+- `control` 新增字段：`authMethod?: 'password'|'key'`、`proxy?`、`key`（空=密钥走系统 SSH agent；`.pub` 也走 agent）、`passphrase`（密钥口令；兼容旧桌面放 `password`）；`/api/profiles` GET 增加 `proxy`（空串）。
+- `ui` 的 `--proxy` 也作用于界面会话；全局 `--proxy` 优先于档案 `proxy`，档案 `direct` 强制直连（无全局时）。
+- `uiServer` 增加 `extraRoutes` hook（`/api/deploy/*`、`/api/ssh-config*`、`/api/transfer-history*`、`/api/monitor` 在 ui 自身路由前处理）；WS 上传/下载记传输历史。
+
+**文档**
+
+- README：顶部桌面 0.9.8 对齐说明、近期要点、部署任务/报告共享目录与迁移、代理（`--proxy`/`--shell-base`/桌面 `BASTIONSHELL_PROXY` 优先级）、桌面 `BASTIONSHELL_DEBUG` 说明、测试数 1168。
+- `docs/two-flavors.md`：顶部换成 2026-12-24 现状（桌面 0.9.8 全量对齐；逐项边界；rsync 未完成；不照搬的 VS Code 外壳专属）；`docs/cli.md` 部署/端口转发/目录同步行更新；`docs/desktop-thin-shell.md` `--shell-base`。
+- 桌面仓库：README 重写（去掉"落后/独立实现/12 工具"）、CHANGELOG 0.9.8、`README-给使用者.md`（0.9.8 版）、`scripts/README.md`。
+
+**测试**：扩展 `npm test`：**1172 项 / 1150 通过 / 0 失败 / 22 跳过**（0.4.22 为 1020；新增 152 条：`cliUiProxy` 4、`deploySharedReport` 2、`transferHistory` 17、`miscRoutes` 15、`cliTransferRecord` 4、`bastionNav` 25、`zmodemUpload` 12、`deployEngine` 47、`deployApi` 17、`deploy` +7、`deployReportView` +2）；Windows 与 WSL Debian / Node 22.23.4 全绿（check:core/load/requires/assets/cycles/unused 全过）。
+
+真机/本地测试台 e2e（2026-12-24；`66.85.92.49` 当天不通，改用 **WSL 本地 sshd 测试台 127.0.0.1:2222 / bastiontest / key-only / 有 lrzsz**；全部临时共享目录/临时 known_hosts）：
+- 部署引擎/API（`C:/Temp/deploy-engine-e2e.cjs`，**70/70**）与 rz 上传（`C:/Temp/zmodem-upload-e2e.cjs`，**14/14**）：见上节「CLI/core 部署引擎」。
+- 扩展部署 e2e（`C:/Temp/deploy-e2e-local.cjs`，64 项）**64/64**：旧单阶段照旧（报告「台」）；同档案跨阶段复用（`cd`/`export` 保留、只开 1 终端）；跨档案 A→B；引用任务（前缀/来源/跨任务复用）；`false` 拦后续（B 终端不开、远端文件不存在、报告 0/2 项）；`continueOnError`；用户停止；停被引用任务传播；7 类配置错误开跑前拒绝；单飞锁；报告落共享目录 + last.json/sidecar + 重跑这台。
+- Lead 部署 API 冒烟（`C:/Temp/deploy-api-smoke.cjs`，21 项）**21/21**：独立于 T3 脚本再走一遍：任务 CRUD/模板、多阶段跨档案真机执行（远端 `/tmp` 文件 A 写 B 读）、进度、报告 view + desktop HTML + md/sidecar/last.json、阶段失败拦后续（B 文件 ABSENT）、高危 `needConfirm`、校验 400、单飞 409、`stop` 生效、`DELETE`。
+- 杂项/控制报文（`C:/Temp/misc-control-e2e.cjs`，11 项）**11/11**：ssh-config 候选（ProxyJump skipped/existingNames）、WS key 认证 control→connect→回显、WS 上传（SFTP）→ `/api/transfer-history` 记录/清空、`/api/monitor` 真机采样（CPU/内存/网络字段）、非直连 `supported:false`、agent 路径（key 空 → 连上本机 OpenSSH agent 或报 agent 错误，不误报密码）。
+- 堡垒机菜单自动走与 rz 上传：rz 在本地测试台真机验过；堡垒机无真机环境 → 假 `ShellChannel` 抓屏单测覆盖（覆盖边界见桌面 CHANGELOG 0.9.8 / T3 报告：真实多资产表渲染差异、选资产后再选用户的两轮时序、SFTP 回退 rz 分支、`rz -E` rename 真机未验）。
+
 ## 0.4.22
 
 ### 新增：部署任务「多阶段 / 跨档案 / 调用另一个任务」—— 先在 A 机器上做，成功后再去 B 机器上做

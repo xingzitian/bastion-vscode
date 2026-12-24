@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import * as fs from 'fs'
 import * as path from 'path'
 import type * as vscode from 'vscode'
-import { useTempHome, cleanupTempHome } from '../testkit/env'
+import { useTempHome, cleanupTempHome, cfgPath } from '../testkit/env'
 
 const home = useTempHome()
 after(() => cleanupTempHome(home))
@@ -18,6 +18,12 @@ import {
   normalizeCommands,
   resolveTerminalPolicy,
   addUploadToTaskText,
+  checkTaskJsonSyntax,
+  validateTaskId,
+  uniqueTaskId,
+  writeTaskText,
+  readTaskById,
+  deleteTaskFile,
   DEPLOY_TASK_HEADER,
   DEPLOY_TASK_TEMPLATE,
   TASK_EXT
@@ -136,14 +142,16 @@ test('说明头里写清了数组写法和逐行执行（用户不至于不知�
   assert.match(DEPLOY_TASK_HEADER, /逐行执行/)
 })
 
-/** 任务目录在 globalStorageUri 下，用临时目录模拟 */
+/** 共享任务目录：`~/.bastionshell/deploy-tasks`（0.4.23 起与桌面/CLI 共用）；旧扩展目录在 globalStorage/tasks */
 const storage = path.join(home, 'globalStorage')
-const tasksDir = path.join(storage, 'tasks')
+const tasksDir = cfgPath(home, 'deploy-tasks')
+const oldExtTasksDir = path.join(storage, 'tasks')
 function ctxStub(): vscode.ExtensionContext {
   return { globalStorageUri: { fsPath: storage } } as unknown as vscode.ExtensionContext
 }
 function resetTasksDir(): void {
   fs.rmSync(tasksDir, { recursive: true, force: true })
+  fs.rmSync(oldExtTasksDir, { recursive: true, force: true })
   fs.mkdirSync(tasksDir, { recursive: true })
 }
 
@@ -474,4 +482,87 @@ test('加入部署任务：任务文件 stages 有错 / JSON 语法错 → 报�
   const r2 = addUploadToTaskText('{ "name": "x", ', 'D:/work/a.txt')
   assert.equal(r2.ok, false)
   assert.match(r2.error!, /语法错误/)
+})
+
+// ── 共享目录（0.4.23：扩展/桌面/CLI 共用 ~/.bastionshell/deploy-tasks） ─────────────
+
+test('新建任务写到共享目录，不再写扩展 globalStorage/tasks', () => {
+  resetTasksDir()
+  const uri = createDeployTask(ctxStub(), '生产')
+  assert.equal(path.dirname(uri.fsPath), tasksDir, '任务应落在 ~/.bastionshell/deploy-tasks')
+  assert.ok(uri.fsPath.startsWith(cfgPath(home, '')), '共享目录在 ~/.bastionshell 下')
+  assert.equal(fs.existsSync(oldExtTasksDir), false, '不该再写旧的扩展目录')
+})
+
+test('迁移：旧扩展目录 globalStorage/tasks → 共享目录（非破坏复制；旧文件保留）', () => {
+  resetTasksDir()
+  fs.mkdirSync(oldExtTasksDir, { recursive: true })
+  fs.writeFileSync(path.join(oldExtTasksDir, 'old1.jsonc'), JSON.stringify({ name: '旧扩展任务', profile: 'p', hosts: ['h'], script: ['x'] }), 'utf8')
+  const tasks = listDeployTasks(ctxStub())
+  assert.equal(tasks.length, 1, '旧扩展目录里的任务应出现在列表里')
+  assert.equal(tasks[0].name, '旧扩展任务')
+  assert.equal(fs.existsSync(path.join(tasksDir, 'old1.jsonc')), true, '应复制到共享目录')
+  assert.equal(fs.existsSync(path.join(oldExtTasksDir, 'old1.jsonc')), true, '旧文件保留（非破坏）')
+  assert.equal(tasks[0].uri.fsPath, path.join(tasksDir, 'old1.jsonc'), 'uri 指向共享目录里的那份')
+})
+
+test('迁移：共享目录已有任务时不再从旧目录复制（避免把已删的旧任务又倒回来）', () => {
+  resetTasksDir()
+  createDeployTask(ctxStub()) // 共享目录已有 1 个
+  fs.mkdirSync(oldExtTasksDir, { recursive: true })
+  fs.writeFileSync(path.join(oldExtTasksDir, 'stale.jsonc'), JSON.stringify({ name: '旧残留', profile: 'p', hosts: ['h'] }), 'utf8')
+  const names = listDeployTasks(ctxStub()).map((t) => t.name)
+  assert.equal(names.includes('旧残留'), false, '共享目录非空 → 不做旧目录复制')
+})
+
+test('迁移：旧扩展目录里的 .json 也会被复制，再由 migrateTaskFiles 转成 .jsonc', () => {
+  resetTasksDir()
+  fs.mkdirSync(oldExtTasksDir, { recursive: true })
+  fs.writeFileSync(path.join(oldExtTasksDir, 'oldjson.json'), JSON.stringify({ name: '旧JSON', profile: 'p', hosts: ['h'], userChoice: '' }), 'utf8')
+  migrateTaskFiles(ctxStub())
+  assert.equal(fs.existsSync(path.join(tasksDir, 'oldjson.json')), false, '共享目录里的 .json 应已迁成 .jsonc')
+  assert.equal(fs.existsSync(path.join(tasksDir, 'oldjson.jsonc')), true)
+  const t = listDeployTasks(ctxStub()).find((x) => x.name === '旧JSON')!
+  assert.equal(t.userChoice, '', '空串 userChoice 保留')
+})
+
+// ── 共享任务辅助（CLI/桌面复用；0.4.23） ──────────────────────────────────────
+
+test('checkTaskJsonSyntax：合法 JSONC 返回 undefined；语法错给可读提示', () => {
+  assert.equal(checkTaskJsonSyntax('{ "name": "x", // 注释\n "profile": "p" }'), undefined)
+  const err = checkTaskJsonSyntax('{ "name": "x", ')
+  assert.ok(err && /JSON 语法错误/.test(err), err)
+})
+
+test('validateTaskId / uniqueTaskId：合法文件名；中文保留；重名自动加后缀', () => {
+  assert.equal(validateTaskId('deploy-a_1'), true)
+  assert.equal(validateTaskId('换主库'), true)
+  assert.equal(validateTaskId('a/b'), false)
+  assert.equal(validateTaskId('..'), false)
+  assert.equal(validateTaskId(''), false)
+  resetTasksDir()
+  const id1 = uniqueTaskId('换主库：A → B')
+  assert.equal(validateTaskId(id1), true, id1)
+  assert.match(id1, /换主库-A-B/, id1)
+  writeStagedTask(id1, { name: 'x', profile: 'p', script: ['a'] })
+  const id2 = uniqueTaskId('换主库：A → B')
+  assert.notEqual(id2, id1, '重名要自动加后缀，不能覆盖已有任务')
+  assert.equal(validateTaskId(id2), true)
+})
+
+test('writeTaskText / readTaskById / deleteTaskFile：CLI/桌面保存→按 id 读回→删除', () => {
+  resetTasksDir()
+  const id = 'cli-saved'
+  const text = `${DEPLOY_TASK_HEADER}\n${JSON.stringify({ name: 'CLI 建的', profile: 'p', stages: [{ name: 'A', profile: 'p', script: ['x'] }] }, null, 2)}\n`
+  const p = path.join(tasksDir, `${id}${TASK_EXT}`)
+  writeTaskText(p, text)
+  const t = readTaskById(id)
+  assert.ok(t, '按 id 应能读回')
+  assert.equal(t!.name, 'CLI 建的')
+  assert.equal(t!.path, p)
+  assert.equal(t!.stages!.length, 1)
+  assert.equal(readTaskById('不存在的id'), undefined)
+  deleteTaskFile(p)
+  assert.equal(fs.existsSync(p), false)
+  assert.equal(readTaskById(id), undefined)
 })

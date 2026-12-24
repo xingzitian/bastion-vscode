@@ -228,3 +228,40 @@ test('toReportView + HTML：多阶段结果带阶段序号/名称/档案；非 0
   const body = html.slice(html.indexOf('>', html.indexOf('<script nonce=')) + 1, html.indexOf('</script>'))
   assert.doesNotThrow(() => new vm.Script(body, { filename: 'report-panel.js' }))
 })
+
+// ── 桌面模式（0.4.23：桌面 WebView2 iframe 复用同一份报告 HTML） ─────────────────
+
+test('HTML desktop 模式：不用 acquireVsCodeApi，改 postMessage 给父窗口；隐藏 AI/Markdown 按钮，保留重跑这台', () => {
+  const view = toReportView([
+    run([
+      host({
+        host: '10.0.0.1',
+        ok: true,
+        steps: [{ label: '脚本', command: 'echo hi', output: 'hi', captured: true, ms: 10 }]
+      }),
+      host({ host: '10.0.0.2', ok: false, error: '命令退出码非 0（1）：false' })
+    ])
+  ])
+  const html = buildReportHtml('self', view, { mode: 'desktop' })
+  assert.match(html, /^<!DOCTYPE html>/)
+  assert.doesNotMatch(html, /acquireVsCodeApi/, '桌面 iframe 里没有 acquireVsCodeApi')
+  assert.match(html, /bastion-deploy-report/, 'postMessage 带 source 供 React 识别')
+  assert.match(html, /window\.parent\.postMessage/)
+  assert.match(html, /data-rerun=/, '重跑这台保留（按钮在运行时由 renderHost 生成）')
+  assert.match(html, /重跑这台/)
+  assert.match(html, /const extraButtons = DESKTOP/, '桌面模式用 DESKTOP 分支隐藏 AI/Markdown 按钮')
+  assert.match(html, /#1e1e1e/, 'desktop 模式要有深色兜底 CSS（iframe 里没有 --vscode-* 变量）')
+  assert.match(html, /DESKTOP = true/)
+  // 面板脚本仍可被 JS 引擎解析
+  const body = html.slice(html.indexOf('>', html.indexOf('<script nonce=')) + 1, html.indexOf('</script>'))
+  assert.doesNotThrow(() => new vm.Script(body, { filename: 'report-panel-desktop.js' }))
+})
+
+test('HTML vscode 模式保持原样（默认 mode）：acquireVsCodeApi + AI/Markdown 按钮都在', () => {
+  const html = buildReportHtml('vscode-webview://t', toReportView([run([host({})])]))
+  assert.match(html, /acquireVsCodeApi\(\)/)
+  assert.match(html, /data-ai=/, 'VS Code 面板仍有「把报告发给 AI」')
+  assert.match(html, /data-md=/, 'VS Code 面板仍有「打开 Markdown」')
+  assert.match(html, /DESKTOP = false/)
+  assert.doesNotMatch(html, /bastion-deploy-report/)
+})

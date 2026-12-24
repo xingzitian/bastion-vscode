@@ -19,6 +19,8 @@ import {
   readDeployTaskByUri,
   resolveTerminalPolicy,
   addUploadToTaskText,
+  sharedDeployReportsDir,
+  migrateReportsFrom,
   type TerminalPolicy
 } from './deploy'
 import { findDangerousIn, describeDanger } from './core/danger'
@@ -478,7 +480,7 @@ export async function runDeployTaskCore(
           error: reason,
           skipped: true,
           direct: r.profile.mode === 'direct',
-          stageIndex: s,
+          ...(plan.staged ? { stageIndex: s } : {}),
           profileId: r.profile.name
         })
       }
@@ -500,7 +502,15 @@ export async function runDeployTaskCore(
     const direct = profile.mode === 'direct'
     const key = sessionKey(profile.name, host)
     const t0h = Date.now()
-    const base: HostResult = { host, ok: false, ms: 0, direct, stageIndex: si, profileId: profile.name }
+    const base: HostResult = {
+      host,
+      ok: false,
+      ms: 0,
+      direct,
+      // 旧单阶段任务不带 stageIndex（报告仍按「台」计数/旧排版）；多阶段才带（按「阶段 × 主机」计「项」）
+      ...(plan.staged ? { stageIndex: si } : {}),
+      profileId: profile.name
+    }
     const policy = stagePolicy(stage)
     const steps: StepResult[] = []
     let sess = sessions.get(key)
@@ -593,7 +603,15 @@ export async function runDeployTaskCore(
           const msg = `没有获取到档案「${profile.name}」的连接（可能取消了密码/口令输入）`
           log(`部署 ${host} 失败: ${msg}`)
           for (let k = hi; k < targets.length; k++) {
-            results.push({ host: targets[k], ok: false, ms: 0, error: msg, direct, stageIndex: si, profileId: profile.name })
+            results.push({
+              host: targets[k],
+              ok: false,
+              ms: 0,
+              error: msg,
+              direct,
+              ...(plan.staged ? { stageIndex: si } : {}),
+              profileId: profile.name
+            })
           }
           break
         }
@@ -699,12 +717,13 @@ async function askKeepTerminals(results: HostResult[], sessions: Map<string, Sta
 
 /** 把报告写到扩展目录（不混进用户项目），返回文件路径 */
 export async function writeDeployReport(markdown: string, name: string): Promise<vscode.Uri> {
-  const dir = vscode.Uri.joinPath(ctx.globalStorageUri, 'reports')
-  await vscode.workspace.fs.createDirectory(dir)
+  // 0.4.23：报告放共享目录 `~/.bastionshell/deploy-reports/`（桌面版与扩展看同一份）
+  const dir = sharedDeployReportsDir()
+  fs.mkdirSync(dir, { recursive: true })
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
-  const file = vscode.Uri.joinPath(dir, `deploy-${name}-${stamp}.md`)
-  await vscode.workspace.fs.writeFile(file, Buffer.from(markdown, 'utf8'))
-  return file
+  const file = path.join(dir, `deploy-${name}-${stamp}.md`)
+  fs.writeFileSync(file, markdown, 'utf8')
+  return vscode.Uri.file(file)
 }
 
 /**
@@ -803,14 +822,20 @@ export async function rerunHostFromReport(host: string): Promise<void> {
  * 启动时恢复「最近一次报告」。
  * 以前 lastReport 只在内存里 —— 重启 VS Code 之后报告就**再也找不回来了**
  * （命令只会说「还没有生成过部署报告」），而报告正是批量部署唯一的产物。
- * 所以落一个指针文件（reports/last.json）指向 .md 和 .json 副本。
+ * 所以落一个指针文件（`~/.bastionshell/deploy-reports/last.json`）指向 .md 和 .json 副本。
+ * 0.4.23 起报告目录与桌面版共享；旧版 `<globalStorage>/reports` 在共享目录还没有 last.json 时非破坏复制过来。
  */
 export async function restoreLastReport(context: vscode.ExtensionContext): Promise<void> {
-  const dir = vscode.Uri.joinPath(context.globalStorageUri, 'reports')
-  const ptr = vscode.Uri.joinPath(dir, 'last.json')
   try {
-    if (!fs.existsSync(ptr.fsPath)) return
-    const info = JSON.parse(fs.readFileSync(ptr.fsPath, 'utf8')) as {
+    migrateReportsFrom(vscode.Uri.joinPath(context.globalStorageUri, 'reports').fsPath, (m) => log(m))
+  } catch (e) {
+    log(`迁移旧部署报告失败: ${(e as Error).message}`)
+  }
+  const dir = sharedDeployReportsDir()
+  const ptr = path.join(dir, 'last.json')
+  try {
+    if (!fs.existsSync(ptr)) return
+    const info = JSON.parse(fs.readFileSync(ptr, 'utf8')) as {
       md: string
       json: string
       name?: string
@@ -874,9 +899,9 @@ export async function finishDeployReport(runs: DeployRun[]): Promise<void> {
       runs.length === 1 ? (runs[0].task as DeployTask).uri?.toString() : undefined
     )
     fs.writeFileSync(paths.json, JSON.stringify(lastView, null, 2), 'utf8')
-    const ptr = vscode.Uri.joinPath(ctx.globalStorageUri, 'reports', 'last.json')
+    const ptr = path.join(sharedDeployReportsDir(), 'last.json')
     fs.writeFileSync(
-      ptr.fsPath,
+      ptr,
       JSON.stringify({ md: paths.md, json: paths.json, name: lastReport.name, okCount, total, at: lastReport.at, unit }, null, 2),
       'utf8'
     )

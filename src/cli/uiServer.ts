@@ -34,6 +34,7 @@ import { BINDINGS_FILE, loadBindings, saveBindings, unbind } from '../core/sessi
 import { configFilePath } from '../core/config'
 import { pushPath, type TransferSession } from '../core/transferPath'
 import { putFile, getFile, resolveRemoteDir } from '../core/sftpTransfer'
+import { recordSftpOutcome } from '../core/transferHistory'
 import type { EngineProfile } from '../engine/profiles'
 import type { Client } from 'ssh2'
 
@@ -42,17 +43,25 @@ export interface UiServerOptions {
   /** MCP 端点信息（/api/mcp-info 用） */
   mcp?: { url: string; token: string; port: number; portFallback: boolean; file: string }
   log?: (msg: string) => void
-  /** 未迁移的接口反向代理到这里（Go 的 18091；保证界面功能不断） */
+  /** 未迁移的接口反向代理到这里（Go 的 18091；保证界面功能不断）。CLI `--shell-base` 传它。 */
   proxyBase?: string
   /** 界面开的会话注册进宿主（MCP 才能 listSessions/exec 到它）；返回会话 id */
   onSession?: (s: { profile: EngineProfile; session: EngineSession; client: Client }) => string
   /** 指纹策略 */
   hostKey?: 'known_hosts' | 'strict' | 'off'
   knownHostsFile?: string
-  /** 本地代理（socks5:// / http://）：/ui 网页终端开出来的会话也走它 */
+  /**
+   * 本地 SSH 代理（socks5:// / http://）：/ui 网页终端开出来的会话也走它（CLI `--proxy`）。
+   * ⚠️ 别和 `proxyBase` 混：0.4.13 曾把 Go 壳地址当成本地代理 → 桌面 UI 连不上机器（0.4.23 修）。
+   */
   proxy?: string
   /** 当前会话表（/api/ai-access 的会话行；界面开的会话也在里面） */
   hostSessions?: () => { id: string; name: string }[]
+  /**
+   * 额外路由（部署 / 关联历史 / ssh-config / 监控…）：在 ui 自身路由之前调用，返回 true 表示已处理。
+   * 由 `cmdUi` 用 `buildExtraRoutes()` 组装；`uiServer` 本身不依赖那些模块。
+   */
+  extraRoutes?: (req: http.IncomingMessage, res: http.ServerResponse, url: URL) => Promise<boolean> | boolean
 }
 
 export interface UiServer {
@@ -115,31 +124,61 @@ function transferSession(session: EngineSession, client: Client): TransferSessio
     exitCode: () => undefined,
     sftpAllowed: () => true,
     sftpPut: async (localPath, remoteDir) => {
+      // 桌面 WS 上传也进传输历史（与扩展/CLI 共用 transferHistory.jsonc；0.4.23）
+      const startedAt = Date.now()
+      let out: { ok: boolean; remotePath?: string; message: string; bytes?: number; skipped?: boolean; resumed?: boolean }
       const h = await openSftp(client)
       try {
         const dir = await resolveRemoteDir(h.sftp, remoteDir)
         const r = await putFile(h.sftp, localPath, dir, {})
-        return r.ok
+        out = r.ok
           ? { ok: true, remotePath: r.remotePath, message: 'ok', bytes: r.bytes, skipped: r.skipped, resumed: r.resumed }
           : { ok: false, message: r.error ?? '未知原因' }
       } catch (e) {
-        return { ok: false, message: (e as Error).message }
+        out = { ok: false, message: (e as Error).message }
       } finally {
         h.close()
       }
+      recordSftpOutcome({
+        profile: 'ui',
+        direction: 'send',
+        localPath,
+        remotePath: out.ok ? out.remotePath : undefined,
+        bytes: out.bytes,
+        ok: out.ok,
+        error: out.ok ? undefined : out.message,
+        skipped: out.ok ? out.skipped : undefined,
+        startedAt,
+        endedAt: Date.now()
+      })
+      return out
     },
     sftpGet: async (remotePath, localDir) => {
+      const startedAt = Date.now()
+      let out: { ok: boolean; localPath?: string; message: string; bytes?: number; resumed?: boolean }
       const h = await openSftp(client)
       try {
         const r = await getFile(h.sftp, remotePath, localDir, {})
-        return r.ok
+        out = r.ok
           ? { ok: true, localPath: r.localPath, message: 'ok', bytes: r.bytes, resumed: r.resumed }
           : { ok: false, message: r.error ?? '未知原因' }
       } catch (e) {
-        return { ok: false, message: (e as Error).message }
+        out = { ok: false, message: (e as Error).message }
       } finally {
         h.close()
       }
+      recordSftpOutcome({
+        profile: 'ui',
+        direction: 'receive',
+        localPath: out.ok ? out.localPath : undefined,
+        remotePath,
+        bytes: out.bytes,
+        ok: out.ok,
+        error: out.ok ? undefined : out.message,
+        startedAt,
+        endedAt: Date.now()
+      })
+      return out
     },
     overwriteMode: () => 'skip',
     log: () => undefined
@@ -151,7 +190,7 @@ export async function startUiServer(opts: UiServerOptions = {}): Promise<UiServe
   const conns = new Map<string, UiConn>()
   const forwards = new Map<string, { server: net.Server; sockets: Set<net.Socket> }>()
 
-  const server = http.createServer((req, res) => {
+  const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
     // CORS：界面与后端不同端口
     res.setHeader('access-control-allow-origin', '*')
@@ -184,10 +223,17 @@ export async function startUiServer(opts: UiServerOptions = {}): Promise<UiServe
           username: p.username,
           authMethod: p.authMethod,
           mode: p.mode,
-          privateKeyPath: p.privateKeyPath
+          privateKeyPath: p.privateKeyPath,
+          // 0.4.23：桌面档案编辑要看到/保存代理（空 = 直连/跟随 BASTIONSHELL_PROXY；direct = 强制直连）
+          proxy: p.proxy ?? ''
         }))
       )
       return
+    }
+    // 额外路由（部署 / 传输历史 / ssh-config / 监控…）：在 ui 自身路由之前处理；返回 true 表示已回包
+    if (opts.extraRoutes) {
+      const handled = await opts.extraRoutes(req, res, url)
+      if (handled) return
     }
     if (url.pathname === '/api/mcp-info' && req.method === 'GET') {
       const m = opts.mcp
@@ -332,17 +378,29 @@ export async function startUiServer(opts: UiServerOptions = {}): Promise<UiServe
           send({ type: 'error', message: 'control 需要 connId 和 host' })
           return
         }
+        // 桌面 shim 的 control 报文（0.4.23 起）：
+        //   { type:'control', connId, host, port, user, password, key, passphrase,
+        //     authMethod?: 'password'|'key', proxy?: string, key?: string }
+        // - authMethod='key' 且 key 为空 → 走系统 SSH agent（1Password/OpenSSH/Pageant）；
+        //   key 填成 .pub 也走 agent（classifyKeyPath 在 connectProfile 里处理）
+        // - proxy：档案自己的代理（空=直连/跟随全局；direct=强制直连）；CLI --proxy（opts.proxy）优先于它
+        // - 密钥认证时 passphrase 优先取 passphrase，兼容旧桌面把口令放 password 字段
+        const keyStr = str('key')
+        const authMethod: 'password' | 'key' = str('authMethod') === 'key' || keyStr ? 'key' : 'password'
+        const proxyStr = str('proxy').trim()
         const profile: EngineProfile = {
           name: `${str('user')}@${host}`,
           host,
           port: Number(m.port) || 22,
           username: str('user') || 'root',
-          authMethod: str('key') ? 'key' : 'password',
-          privateKeyPath: str('key') || undefined,
-          mode: 'direct'
+          authMethod,
+          privateKeyPath: keyStr || undefined,
+          mode: 'direct',
+          proxy: proxyStr || undefined
         }
+        const authPassword = authMethod === 'key' ? str('passphrase') || str('password') || undefined : str('password') || undefined
         connectProfile(profile, {
-          password: str('password') || undefined,
+          password: authPassword,
           log,
           hostKey: opts.hostKey ?? 'known_hosts',
           knownHostsFile: opts.knownHostsFile,

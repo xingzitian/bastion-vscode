@@ -10,7 +10,8 @@ import { rememberClosedSession } from './core/closedSessions';
 import { ZmodemSessionController, ZmodemEventPayload, OverwriteMode } from './core/zmodem';
 import { NodeFsZmodemIo } from './core/zmodemIo';
 import { resolveDownloadDir } from './downloadDir';
-import { trackTransfer, beginUpload, recordSftpTransfer } from './transfer';
+import { trackTransfer, beginUpload } from './transfer';
+import { recordSftpOutcome } from './core/transferHistory';
 import { fmtBytes as formatBytes } from './status';
 import { pushPath, type TransferSession } from './core/transferPath';
 // 单向依赖：menu.ts 不 import terminal.ts，所以这里可以放心用它的提示符识别
@@ -777,14 +778,15 @@ export class BastionTerminal implements vscode.Pseudoterminal {
             }
           }
           // SFTP 不经过 zmodem 事件流 → 得自己记进传输历史（2026-12-22 修：直连的人工上传一直没记录）
-          recordSftpTransfer({
+          // 0.4.23：记录规则统一在 core/transferHistory（临时文件/重试路径/备注都由它判定）
+          recordSftpOutcome({
+            profile: this.profile.name,
             direction: 'send',
-            name: path.basename(one),
-            remotePath: r.remotePath,
             localPath: one,
+            remotePath: r.remotePath,
             bytes,
             ok: true,
-            ...(r.skipped ? { note: '远端已有同大小文件，跳过（未重传）' } : {}),
+            skipped: r.skipped,
             startedAt: t0,
             endedAt: Date.now()
           });
@@ -793,13 +795,12 @@ export class BastionTerminal implements vscode.Pseudoterminal {
           unsupported = true;
           break;
         } else {
-          recordSftpTransfer({
+          recordSftpOutcome({
+            profile: this.profile.name,
             direction: 'send',
-            name: path.basename(one),
             localPath: one,
             ok: false,
             error: r.message,
-            retryPaths: [one],
             startedAt: t0,
             endedAt: Date.now()
           });
@@ -898,11 +899,11 @@ export class BastionTerminal implements vscode.Pseudoterminal {
       const r = await this.sftpGet(remotePath, localDir);
       if (r.ok) {
         // SFTP 不经过 zmodem 事件流 → 自己记进传输历史（2026-12-22 修：直连的人工下载一直没记录）
-        recordSftpTransfer({
+        recordSftpOutcome({
+          profile: this.profile.name,
           direction: 'receive',
-          name: path.basename(remotePath),
-          remotePath,
           localPath: r.localPath,
+          remotePath,
           bytes: r.bytes,
           ok: true,
           ...(r.resumed ? { note: '断点续传' } : {}),
@@ -913,9 +914,9 @@ export class BastionTerminal implements vscode.Pseudoterminal {
       }
       // 只有"通道打不开"才回退；文件不存在等是真实错误
       if (!r.unsupported) {
-        recordSftpTransfer({
+        recordSftpOutcome({
+          profile: this.profile.name,
           direction: 'receive',
-          name: path.basename(remotePath),
           remotePath,
           ok: false,
           error: r.message,

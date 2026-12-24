@@ -21,7 +21,8 @@ import type { ExecResponse } from '../core/execResult'
 import type { McpSessionApi } from '../core/mcpTools'
 import { putFile, getFile, resolveRemoteDir } from '../core/sftpTransfer'
 import { pushPath, pullPath, readTextRemote, writeTextRemote, type TransferSession } from '../core/transferPath'
-import { defaultDownloadDir, openSftp } from '../engine/sftp'
+import { recordSftpOutcome } from '../core/transferHistory'
+import { defaultDownloadDir, openSftp, type SftpHandle } from '../engine/sftp'
 import type { EngineProfile } from '../engine/profiles'
 import type { EngineSession } from '../engine/session'
 
@@ -159,9 +160,13 @@ export class CliHost {
       exitCode: () => self.lastRc.get(e.id),
       sftpAllowed: () => e.profile.mode === 'direct' && !!e.client,
       sftpPut: async (localPath, remoteDir) => {
-        if (!e.client) return { ok: false, message: '这条会话没有可用的 SFTP 连接' }
-        const h = await openSftp(e.client)
+        // 0.4.23：CLI 的传输也进共享传输历史（与扩展 0.4.19 同一套规则，见 core/transferHistory）
+        const startedAt = Date.now()
+        const profile = e.profile.name
+        let h: SftpHandle | undefined
         try {
+          if (!e.client) throw new Error('这条会话没有可用的 SFTP 连接')
+          h = await openSftp(e.client)
           // 用 resolveRemoteDir 把目标目录解析成绝对路径（不能拿空串去 realpath，那是 /root 那个坑）
           const dir = await resolveRemoteDir(h.sftp, remoteDir)
           const r = await putFile(h.sftp, localPath, dir, {
@@ -169,30 +174,97 @@ export class CliHost {
               if (pr.ratio < 1) self.opts.log?.(`[${e.profile.name}] SFTP 上传 ${Math.round(pr.ratio * 100)}%`)
             }
           })
-          return r.ok
-            ? { ok: true, remotePath: r.remotePath, message: 'ok', bytes: r.bytes, skipped: r.skipped, resumed: r.resumed }
-            : { ok: false, message: r.error ?? '未知原因' }
+          if (r.ok) {
+            recordSftpOutcome({
+              profile,
+              direction: 'send',
+              localPath,
+              remotePath: r.remotePath,
+              bytes: r.bytes,
+              ok: true,
+              skipped: r.skipped,
+              startedAt,
+              endedAt: Date.now()
+            })
+            return { ok: true, remotePath: r.remotePath, message: 'ok', bytes: r.bytes, skipped: r.skipped, resumed: r.resumed }
+          }
+          const message = r.error ?? '未知原因'
+          recordSftpOutcome({
+            profile,
+            direction: 'send',
+            localPath,
+            ok: false,
+            error: message,
+            startedAt,
+            endedAt: Date.now()
+          })
+          return { ok: false, message }
         } catch (err) {
-          return { ok: false, message: (err as Error).message }
+          const message = (err as Error).message
+          recordSftpOutcome({
+            profile,
+            direction: 'send',
+            localPath,
+            ok: false,
+            error: message,
+            startedAt,
+            endedAt: Date.now()
+          })
+          return { ok: false, message }
         } finally {
-          h.close()
+          h?.close()
         }
       },
       sftpGet: async (remotePath, localDir) => {
-        if (!e.client) return { ok: false, message: '这条会话没有可用的 SFTP 连接' }
-        // 落盘目录要先建好：否则 fastGet 会因为**本机**目录不存在报 ENOENT，
-        // 而 core 的 humanError 会把它显示成「远端路径不存在」（挺误导的）
-        fs.mkdirSync(localDir, { recursive: true })
-        const h = await openSftp(e.client)
+        const startedAt = Date.now()
+        const profile = e.profile.name
+        let h: SftpHandle | undefined
         try {
+          if (!e.client) throw new Error('这条会话没有可用的 SFTP 连接')
+          // 落盘目录要先建好：否则 fastGet 会因为**本机**目录不存在报 ENOENT，
+          // 而 core 的 humanError 会把它显示成「远端路径不存在」（挺误导的）
+          fs.mkdirSync(localDir, { recursive: true })
+          h = await openSftp(e.client)
           const r = await getFile(h.sftp, remotePath, localDir, {})
-          return r.ok
-            ? { ok: true, localPath: r.localPath, message: 'ok', bytes: r.bytes, resumed: r.resumed }
-            : { ok: false, message: r.error ?? '未知原因' }
+          if (r.ok) {
+            recordSftpOutcome({
+              profile,
+              direction: 'receive',
+              localPath: r.localPath,
+              remotePath,
+              bytes: r.bytes,
+              ok: true,
+              ...(r.resumed ? { note: '断点续传' } : {}),
+              startedAt,
+              endedAt: Date.now()
+            })
+            return { ok: true, localPath: r.localPath, message: 'ok', bytes: r.bytes, resumed: r.resumed }
+          }
+          const message = r.error ?? '未知原因'
+          recordSftpOutcome({
+            profile,
+            direction: 'receive',
+            remotePath,
+            ok: false,
+            error: message,
+            startedAt,
+            endedAt: Date.now()
+          })
+          return { ok: false, message }
         } catch (err) {
-          return { ok: false, message: (err as Error).message }
+          const message = (err as Error).message
+          recordSftpOutcome({
+            profile,
+            direction: 'receive',
+            remotePath,
+            ok: false,
+            error: message,
+            startedAt,
+            endedAt: Date.now()
+          })
+          return { ok: false, message }
         } finally {
-          h.close()
+          h?.close()
         }
       },
       overwriteMode: () => {

@@ -253,7 +253,7 @@ GET /api/shell/cli?profiles=xzt,xb    → 302
 
 ```
 BastionShell.exe（Go）
-  ├─ 隐藏拉起 core：node <内置 bastion-cli>/out/cli/main.js ui --port 18090 --proxy http://127.0.0.1:18091
+  ├─ 隐藏拉起 core：node <内置 bastion-cli>/out/cli/main.js ui --port 18090 --shell-base http://127.0.0.1:18091
   │     /api/profiles  /api/mcp-info  WS /ws（control/connect/input/resize）  MCP 13 工具
   └─ Go 退到 18091：只处理还没迁走的 secret/upload/forwards/pick-files（core 反向代理过来）
 ```
