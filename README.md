@@ -24,17 +24,17 @@
 > （本仓库的 `src/cli` + `src/core` + `src/engine`）提供，所以两边的 **MCP 工具是同一份实现（15 个）**、
 > **共享文件是同一份**（`~/.bastionshell/*.jsonc`、`credentials.json`、`vault-lock.json`、
 > **`deploy-tasks/`、`deploy-reports/`、`transferHistory.jsonc`**）。
-> **桌面 0.9.8** 已全量对齐本扩展 0.4.22/0.4.23 的能力（部署任务/报告、代理、SSH agent、ssh-config 导入、
+> **桌面 0.9.9**（0.9.8 起追平）已全量对齐本扩展 0.4.24 的能力（部署任务/报告、代理、SSH agent、ssh-config 导入、
 > 传输历史、只读锁、性能监控、连接调试、凭据管理）；差别只在**交互形态**：本扩展用 VS Code 内置终端与视图，
-> 桌面版用 WebView2 窗口（桌面独有：分屏/多标签/终端高亮/OSC52）。**rsync 目录同步两边都还没完成**（单独立项）；
+> 桌面版用 WebView2 窗口（桌面独有：分屏/多标签/终端高亮/OSC52）。**rsync 已在 0.4.24 / 桌面 0.9.9 彻底移除**
+> （两边都不再提供；目录 / 大文件改走打包 `tar`/`zip` 后 `rz`/SFTP、或部署任务上传）；
 > 多窗口 MCP 主导、选中发给 AI 等 VS Code 外壳专属能力不照搬。
 >
 > 对照表见 **[两个版本的能力对照](docs/two-flavors.md)**（那份文档的"两套独立实现"结论已过时，顶部有说明）。
 
 站在 VS Code 的肩膀上的堡垒机终端：**一次 MFA 认证 + 连接复用**，之后多开会话、批量部署、文件上传都免二次认证。
 
-> **近期要点（0.4.13–0.4.23）**：**桌面版 0.9.8 全量对齐**（同一份 core/CLI + 桌面部署页/报告/代理/agent/导入/历史/只读/监控；桌面与扩展**共用部署任务 + 报告 + 传输历史**）；**部署任务多阶段 / 跨档案 / 调用另一个任务**（一个任务先在 A 机器档案上做、成功后再去 B 机器档案上做；阶段失败默认拦后续；同主机会话跨阶段复用；见「多阶段 / 跨档案 / 调用另一个任务」）；**连接调试 `-v / -vv / -vvv`**（卡住时看阶段时间线 / 等待心跳 / ssh2 协议级日志，见「连接卡住了？」）；经**本地代理**连接（SOCKS5 / HTTP，按档案配置、`direct` 强制直连）；从 **`~/.ssh/config` 导入**档案（只读单向、预览多选）；**底栏性能监控**（直连 Linux：CPU 文本折线 / 内存 / 网络速率，看文件时自动隐藏）；**多窗口 AI 端点主导与切换**（底栏看得见、点一下切、主导窗口关掉自动接管）；**SFTP 传输也进传输历史**（含 `bastion_write` 等 AI 工具与直连人工上传/下载）。
-> 更早的 **0.4.0 要点**：**凭据管理**与「**查看密码前先验本人**」（Windows Hello → 系统密码对话框 → 本地 PIN；macOS Touch ID / 登录密码）；删除 Copilot 直连的语言模型工具（改走 MCP，现 15 个工具）。详见 [CHANGELOG](CHANGELOG.md)。
+> **近期要点（0.4.13–0.4.24）**：**移除 rsync 目录同步**（0.4.24：代码 / 命令 `bastion.rsyncSyncToSession` / 设置 `bastion.rsyncEnabled`·`rsyncPath` / 测试 / 文档 / `tools/rsync-e2e` 全部删除；目录与大文件改走打包 `tar`/`zip` 后 `rz`/SFTP、或部署任务上传）；**桌面版 0.9.8 全量对齐**（同一份 core/CLI + 桌面部署页/报告/代理/agent/导入/历史/只读/监控；桌面与扩展**共用部署任务 + 报告 + 传输历史**）；**部署任务多阶段 / 跨档案 / 调用另一个任务**（一个任务先在 A 机器档案上做、成功后再去 B 机器档案上做；阶段失败默认拦后续；同主机会话跨阶段复用；见「多阶段 / 跨档案 / 调用另一个任务」）；**连接调试 `-v / -vv / -vvv`**（卡住时看阶段时间线 / 等待心跳 / ssh2 协议级日志，见「连接卡住了？」）；经**本地代理**连接（SOCKS5 / HTTP，按档案配置、`direct` 强制直连）；从 **`~/.ssh/config` 导入**档案（只读单向、预览多选）；**底栏性能监控**（直连 Linux：CPU 文本折线 / 内存 / 网络速率，看文件时自动隐藏）；**多窗口 AI 端点主导与切换**（底栏看得见、点一下切、主导窗口关掉自动接管）；**SFTP 传输也进传输历史**（含 `bastion_write` 等 AI 工具与直连人工上传/下载）。
 > 更早的 **0.4.0 要点**：**凭据管理**与「**查看密码前先验本人**」（Windows Hello → 系统密码对话框 → 本地 PIN；macOS Touch ID / 登录密码）；删除 Copilot 直连的语言模型工具（改走 MCP，现 15 个工具）。详见 [CHANGELOG](CHANGELOG.md)。
 
 
@@ -369,44 +369,22 @@ SFTP 的续传规则：远端有部分内容且比本地小 → 从远端末尾�
 相对路径（`Makefile`、`./deploy.sh`）和裸 `/tmp/x` **故意不认** —— 那些在远端同样常见，认错了会误拦你的命令。
 看起来正在输入本机路径的内容会**先扣住不发**，所以不会出现「远端先报一句 `No such file or directory`，然后才问你要不要上传」。
 
-### 用 rsync 增量同步（文件和目录都能传）`实验性 · 未完成`
+### 目录 / 大文件怎么传（rsync 已移除）
 
-> 🚧 **这个功能还没做完，默认是关掉的**，需要手动打开设置 `bastion.rsyncEnabled` 才会出现菜单项。
->
-> **已知问题**：在本机测试台（真 SSH + 真 pty + 真 rsync 客户端，两个 rsync 协议版本、含 512MB 大文件）
-> **全部通过**；但在**某类堡垒机上**，大文件传到 **~95%（最后几 MB）会停住** ——
-> 链路本身很快（实测 4MB/s，22 秒传了 87MB），最后几 MB 堵在管道里、远端也不再回数据。
-> 同一个文件走 rz 一直正常（rz 是「发一块等一个确认」的小窗口，对堡垒机代理层的压力和 rsync
-> 这种持续大流量完全不同）。**目前定位不到是链路哪一层吃掉了它** —— 怀疑在堡垒机代理对
-> pty 上持续双向流量的处理上。
->
-> **欢迎高手来查**：复现/定位用的探针脚本都提交在仓库里 ——
-> [tools/rsync-e2e](https://github.com/xingzitian/bastion-vscode/tree/main/tools/rsync-e2e)（本地端到端测试台），
-> 以及 desktop 仓库的 `tools/rsync-probe/`（当时用来把问题一段段二分出来的探针，含 `RESULTS.md` 记录）。
-> 有结论请开 issue，附上 `bastion` 日志里那几行每 3 秒一次的 `C2R/R2C` 字节数日志 —— 它正好能看出是
-> "客户端不再发" 还是 "远端不再收"。
+**rsync 目录同步已在 0.4.24 / 桌面 0.9.9 彻底移除**（两边都不再提供命令、设置与菜单项）。替代路径：
 
-资源管理器里右键文件**或目录** → 「**用 rsync 增量同步到当前会话**」（命令 `bastion.rsyncSyncToSession`）。
+| 你要传的 | 怎么做 |
+|---|---|
+| **单个文件 / 大文件** | 直连档案走 **SFTP**（不占终端、可续传）；堡垒机档案走 **`rz`**（ZMODEM。大文件会慢一些，但稳） |
+| **整个目录** | 先本地 **`tar -czf`** 打包成一个文件，再按上面传（`rz` / SFTP / 部署任务都行），到远端 `tar -xzf` 解开 |
+| **批量 / 多台机器** | 用**部署任务**的 `uploads`（每个阶段可带多个文件；直连 SFTP、堡垒机 rz） |
+| **AI 写一段文本到远端** | `bastion_write`（单文件，走传输通道，绕开 heredoc） |
 
-- **块级增量**：传过一次的内容不会重传，反复同步一个目录很快。
-- **能整棵目录同步**：rz 只能一个一个文件传。
-- **目标机不需要 lrzsz**，只要装了 `rsync`（rz 那条路要求目标机装 lrzsz，装不了就完全传不了）。
-- 会问你**目标机目录**：填 `.` ＝ 目标机当前目录（会话停在哪儿就传到哪儿），也可以填 `/opt/app` 这种绝对路径；上次填的会记住。
-- **多选可以一起传**（右键选中多个文件/目录）。目录的语义是「把目录**里的内容**同步到目标目录」（rsync 的 `dir/` 语义）。
-- **同步中有实时进度**（已发送 / 百分比 / 速率 / 已用），完成后会告诉你「本次实际发送了多少」——
-  这样能直接看出增量省了多少。
-- **卡住不是死路**：连续 30 秒没有任何字节流动会提示，并给「断开并续传」按钮。因为一直带着 `--partial`，
-  目标机上保留已传的部分，续传只补差的那一段。
-
-> ⚠️ **打包格式会决定 rsync 有没有用**：
-> - `xxx.tar.gz`（压缩包）：改一个字节整包重排 → rsync **找不到相同块 → 每次全量重传**，白搭；
-> - `xxx.tar`（不压缩）：改动点之后的内容虽然错位，但 rsync 的滚动校验能认出来 → **只传变化的部分**；
-> - **直接同步目录**（右键那个文件夹）：最好 —— 每个文件独立比对，只有真变了的才传；
-> - 或者 `tar` + `gzip --rsyncable`（让压缩块对齐，rsync 才认得出）。
-
-怎么穿得过堡垒机：**复用当前那条已经认证、已经选完目标机的 shell 会话**，在里面注入 `rsync --server`（不开新通道 —— 也正因为如此，它比 SFTP 更能穿过堡垒机）。本机需要 rsync：Windows 默认找 `%LOCALAPPDATA%\rsync\rsync.exe`，也可以用 `bastion.rsyncPath` 指定。
-
-> 这条路的两条关键细节是实测得来的（探针记录见 [bastion-shell/tools/rsync-probe](https://github.com/xingzitian/bastion-shell/tree/main/tools/rsync-probe)）：pty 上协议起点前会有 10 字节终端噪声（`\x1b[?2004l\r\n`，bash 关括号粘贴时吐的），必须**按握手形状找到协议起点**再转发；远端结束后还必须把 EOF 传下去、并让桥的 shim 退出，否则 rsync 会和自己的子进程互等、永远不退出。这两条都有单元测试守着（`src/test/rsyncBridge.test.ts`）。
+为什么移除：最初想用 rsync 当 SFTP 的替代 + 差分传输（穿得过堡垒机、目录整棵同步、传过的不重传），但
+堡垒机模式下支持很费劲（要在已认证会话的 pty 里注入 `rsync --server`、自己处理终端噪声和收尾）；
+真机上大文件传到 **~95% 会停住**的已知问题也一直没定位到根因（本地测试台全过，特定堡垒机环境才复现）；
+而替代路径已经够用：SFTP（直连）、`rz`/`sz`（含目录先打 tar/zip）、部署任务上传。
+所以按 2026-12-24 的决定彻底砍掉，不再保留「实验性」开关。
 
 **覆盖方式**由 `bastion.uploadOverwrite` 控制，默认 `skip`（远端有同名文件就跳过，最安全）。两种改法：
 
@@ -936,7 +914,6 @@ ID | 名称                      | 地址          | 平台    | 组织     | �
 | `bastion.batchConnect` | 批量连接（选档案 + 主机列表） |
 | `bastion.exec` | **AI 桥接**：在活动会话执行远程命令并回传输出 |
 | `bastion.uploadToSession` | 上传文件到当前会话 |
-| `bastion.rsyncSyncToSession` | 用 rsync 增量同步文件/目录到当前会话（右键资源管理器；**实验性、默认关闭**，见上文） |
 | `bastion.showMcpInfo` | 查看/复制 MCP 端点（URL、token、给 VS Code 与其它 AI 客户端用的配置片段） |
 | `bastion.manageCredentials` | **凭据管理**：密码 / 私钥口令一览，设置 / 替换 / 查看 / 删除 / 测试连接 / 清孤儿 / 切认证方式 |
 | `bastion.forgetPassword` | 清除某个档案保存的凭据（也支持手输旧名字，清改名后留下的孤儿） |
@@ -1410,49 +1387,34 @@ AI 遇到需要人来的地方           →  你直接在终端里操作  →  
 
 ## 开发与测试
 
-### rsync 桥的端到端测试台（真 SSH + 真 pty）
+### 本地 SSH 测试台（`tools/ssh-testbed`）
 
-rsync 那条链路有三个 bug **只有真机才暴露**（过滤器接错方向、`stty raw` 生效前的竞态、文件带末尾斜杠），
-单元测试一个都拦不住 —— 而每轮都让用户在自己的机器上试一遍，代价太高。所以有一套本地测试台：
-
-```powershell
-# 搭一次（WSL 里起一个只听 127.0.0.1:2222 的 sshd + rsync；用 wsl -u root，不需要管理员）
-wsl -u root -d Ubuntu -- bash /mnt/c/.../tools/rsync-e2e/setup-wsl.sh
-
-# 之后每次改完，一条命令
-powershell -ExecutionPolicy Bypass -File tools/rsync-e2e/run-e2e.ps1
-```
-
-它跑的是**扩展真正在跑的 `runBridge`**（TCP 环回 + shim + 注入 + 过滤 + 收尾），
-只把会话通道换成 ssh2 的 shell 通道 —— 客户端是 Windows 上的 `rsync.exe`，远端是 WSL 里的真 sshd。
-已验证它有牙齿：把「文件带末尾斜杠」那条 bug 退回去，它会红，且报出的错和真机上看到的一模一样。
-
-**验证矩阵**（`src/test/rsyncE2EMatrix.test.ts`，16 项）：单个文件 / 整个目录 / 1MB 随机二进制 sha256 /
-8MB（重负载 64MB）大文件 / 多级目录 + 空目录 / 中文名·空格·引号·美元符文件名 / 空文件 / 多选 /
-远端多级目录自动创建 / 目标不可写的报错 / 增量（第二次 0 传输）/ 同步后会话仍可用 /
-会话被占用时明确拒绝 / 中途取消后会话恢复 / 同步中能报进度 / 目标机已有前半段时只补差 / 4 条会话并发。
-**两个协议版本都跑过**：Ubuntu rsync 3.2.7（协议 31）与 AlmaLinux rsync 3.4.4（协议 32），各 16/16。
+传输 / 部署的端到端用例要**真 SSH + 真 pty + 真 lrzsz**，所以有一套本地测试台
+（WSL 里起一个只听 `127.0.0.1:2222` 的 sshd），**不连真实机器**：
 
 ```powershell
-# 两个协议版本各搭一套测试台（密钥按端口区分，互不覆盖）
-wsl -u root -d Ubuntu        -- bash /mnt/c/.../tools/rsync-e2e/setup-wsl.sh 2222
-wsl -u root -d AlmaLinux-10  -- bash /mnt/c/.../tools/rsync-e2e/setup-wsl.sh 2223
-
-# 跑（-Heavy 打开 64MB 与连续 10 次）
-powershell -ExecutionPolicy Bypass -File tools/rsync-e2e/run-e2e.ps1 -Port 2222
+# 搭一次（用 wsl -u root，不需要管理员；Debian 可换成你装的发行版）
+wsl -u root -d Debian -- bash /mnt/c/.../tools/ssh-testbed/setup-wsl.sh 2222
 ```
 
-另外 `src/test/rsyncBridgeFuzz.test.ts` 用 2700 组随机输入钉住握手过滤器的三个不变量
-（精确切在握手处、协议字节逐字节不变、分块与整块一致、伪握手不能被骗）。
+脚本可重复跑（幂等），会打印测试要用的环境变量（`BASTION_E2E_SSH` / `BASTION_E2E_USER` /
+`BASTION_E2E_KEY` / `BASTION_E2E_REMOTE_DIR`）；固定约定（用户 `bastiontest`、key 在
+`%LOCALAPPDATA%\Temp\bastion-e2e\id_ed25519_<port>`、远端目录 `/tmp/bastion-e2e/dst`）见
+[`tools/ssh-testbed/README.md`](tools/ssh-testbed/README.md)。
 
-E2E 用例在没有测试台环境变量时**自动跳过**（`npm test` 与 CI 不受影响，只显示 22 项 skipped）。
+用它跑：
+- `src/test/transferE2E.test.ts`（3 项）：能力探测（rz/sz/tar/md5sum）、真 ZMODEM（`rz`）上传
+  的权限/可读性、中文/空格文件名；
+- 部署引擎 e2e（真 SSH 直连档案、多阶段/跨档案会话复用、`rz` 上传、报告等）。
+
+E2E 用例在没有测试台环境变量时**自动跳过**（`npm test` 与 CI 不受影响，只显示 3 项 skipped）。
 
 ## 代码结构
 
 ```bash
 npm install
 npm run compile     # 只编译
-npm test            # 编译 + 跑单元测试（1172 项，其中 22 项需要测试台的自动跳过）
+npm test            # 编译 + 跑单元测试（1121 项，其中 3 项需要测试台的自动跳过）
 npm run test:only   # 不编译，直接跑已编译的测试
 npm run package     # 编译 + 打包 vsix
 ```

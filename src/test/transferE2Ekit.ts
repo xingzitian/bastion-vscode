@@ -1,13 +1,15 @@
-// rsync 端到端测试的工具箱（不是测试文件本身：`npm test` 只认 *.test.js）。
+// 本地真 SSH 测试台的端到端测试工具箱（不是测试文件本身：`npm test` 只认 *.test.js）。
 //
-// 连的是本地测试台（`tools/rsync-e2e/setup-wsl.sh`）：WSL 里一个只听 127.0.0.1:2222 的 sshd，
-// 带 pty 的 shell —— 也就是堡垒机会话的形状。客户端用本机的 rsync.exe。
+// 连的是本地测试台（`tools/ssh-testbed/setup-wsl.sh`）：WSL 里一个只听 127.0.0.1:2222 的 sshd，
+// 带 pty 的 shell —— 也就是堡垒机会话的形状；测试台装了 lrzsz（真 `rz`/`sz`），供
+// `transferE2E` 与部署引擎 e2e 共用。不连任何真实机器。
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 import { Client, type ClientChannel } from 'ssh2'
-import type { RsyncBridgeChannel } from '../rsyncTransfer'
-import { rsyncCandidates } from '../rsyncBridge'
+import { ZmodemSessionController, type OverwriteMode, type ZmodemEventPayload } from '../core/zmodem'
+import { NodeFsZmodemIo } from '../core/zmodemIo'
+import { detectPrompt } from '../core/menu'
 
 export const SSH = process.env.BASTION_E2E_SSH
 export const USER = process.env.BASTION_E2E_USER ?? 'bastiontest'
@@ -16,26 +18,13 @@ export const REMOTE_BASE = process.env.BASTION_E2E_REMOTE_DIR ?? '/tmp/bastion-e
 /** 重负载用例（大文件、多次重复）由这个开关控制，默认开着轻量版 */
 export const HEAVY = process.env.BASTION_E2E_HEAVY === '1'
 
-export function localRsync(): string | undefined {
-  for (const c of rsyncCandidates(process.platform, process.env)) {
-    if (c.includes(path.sep) || c.includes('/')) {
-      if (fs.existsSync(c)) return c
-    } else {
-      return c // 交给 PATH
-    }
-  }
-  return undefined
-}
-
-export const RSYNC = localRsync()
-
-export const CAN_RUN = Boolean(SSH && KEY && fs.existsSync(KEY as string) && RSYNC)
-export const SKIP = CAN_RUN ? false : '没搭测试台（见 tools/rsync-e2e/setup-wsl.sh），或本机没有 rsync'
+export const CAN_RUN = Boolean(SSH && KEY && fs.existsSync(KEY as string))
+export const SKIP = CAN_RUN ? false : '没搭测试台（见 tools/ssh-testbed/setup-wsl.sh）'
 
 export interface Rig {
   client: Client
   stream: ClientChannel
-  /** 把 shell 的输出接到这里（同步结束后用它验证"会话还能用"） */
+  /** 把 shell 的输出接到这里（zmodem 接管时把 pty 数据喂给控制器；null = 丢弃） */
   setSink(fn: ((d: Buffer) => void) | null): void
   exec(cmd: string): Promise<string>
   /** 带 stdin 的 exec（用来把一段数据写进远端，比如造一个"已传了一半"的文件） */
@@ -148,55 +137,90 @@ export function connectRig(): Promise<Rig> {
   })
 }
 
-/**
- * 把 ssh2 的 shell 通道包成桥要的接口。
- * 这里**模拟扩展里 BastionTerminal 的独占语义**：已被占用时 acquire 返回 false
- * （这样"会话正忙"那条用例才有意义），release 之后可以把输出接到别处。
- */
-export function channelOf(rig: Rig): RsyncBridgeChannel {
-  let acquired = false
-  return {
-    acquire(handlers) {
-      if (acquired) return false
-      acquired = true
-      rig.setSink(handlers.onData)
-      return true
-    },
-    release() {
-      acquired = false
-      rig.setSink(null)
-    },
-    write(d: Buffer) {
-      rig.stream.write(d)
-    },
-    signal(name: string) {
-      // 实测 OpenSSH 不认客户端发的 signal 请求 —— 这里照样转发，只为保证代码路径被走到
-      // （真正让远端收场的是客户端侧 --timeout）
-      rig.stream.signal(name)
-    }
-  }
-}
-
-/** 等远端 shell 的提示符出来（桥的过滤器容忍前导噪声，这里只是别抢跑） */
+/** 等远端 shell 的提示符出来（别抢跑：shell 还没就绪时写进去的 `rz` 会被吃掉） */
 export function waitShellReady(_rig: Rig, ms = 900): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-export interface FakeToken {
-  onCancellationRequested(cb: () => void): void
-  cancel(): void
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+/**
+ * 等 pty 上出现 shell 提示符（`bastiontest@host:...$`）。
+ *
+ * 为什么必须等：`rz` 在本地 `close()` 返回 ≠ 远端 `rz` 已退出；提示符回来之前写进去的
+ * `cd` / 下一条 `rz` 会被还没退出的 `rz` 当协议数据吃掉（扩展真机实测踩过）。
+ */
+async function waitForPrompt(getText: () => string, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const t = getText()
+    if (t && detectPrompt(t.slice(-2000), 'shellPrompt')) return true
+    if (Date.now() >= deadline) return false
+    await sleep(60)
+  }
 }
 
-export function token(): FakeToken {
-  let cb: (() => void) | null = null
-  return {
-    onCancellationRequested(f) {
-      cb = f
-    },
-    cancel() {
-      if (cb) cb()
+/**
+ * 用**真实 ZMODEM（rz）**在测试台的 SSH pty 上上传文件 —— 给 `transferE2E` 的
+ * `TransferSession.rzUpload` 用。
+ *
+ * 复用生产同一套 `ZmodemSessionController` + `NodeFsZmodemIo`：先让 pty 里的 shell `cd` 到
+ * 目标目录（`rz` 落在 shell 当前目录；`pushPath` 的 `remoteDir` 探测走独立 exec 通道，
+ * `cd` 不会保留到 pty），再写 `rz` 等远端 lrzsz 握手、逐文件发。测试台装了 lrzsz
+ * （`tools/ssh-testbed/setup-wsl.sh`），所以走的是真 rz，不是打的桩。
+ * 上传期间 pty 数据由控制器接管（`rig.setSink`），结束/失败都还原。
+ */
+export async function rzUploadViaRig(
+  rig: Rig,
+  paths: string[],
+  mode: OverwriteMode = 'overwrite',
+  remoteDir: string = REMOTE_BASE
+): Promise<{ skipped: string[]; mode: OverwriteMode; error?: string }> {
+  const skipped: string[] = []
+  const eventErrors: string[] = []
+  let tail = ''
+  const collect = (d: Buffer): void => {
+    tail += d.toString('utf8')
+    if (tail.length > 64 * 1024) tail = tail.slice(-32 * 1024)
+  }
+  const zc = new ZmodemSessionController(
+    `e2e-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+    (d) => rig.stream.write(d),
+    collect,
+    new NodeFsZmodemIo(
+      () => null,
+      () => ''
+    )
+  )
+  zc.on('event', (p: ZmodemEventPayload) => {
+    if (p.type === 'skip' && p.name) skipped.push(p.name)
+    else if (p.type === 'error' && p.message) eventErrors.push(p.message)
+  })
+  // 1) 等 shell 就绪，并切到目标目录（rz 落在 shell 的 cwd）
+  rig.setSink(collect)
+  await waitShellReady(rig)
+  tail = ''
+  rig.stream.write(`cd ${q(remoteDir)}\r`)
+  await waitForPrompt(() => tail, 4000)
+  // 2) 真 ZMODEM 上传；pty 数据交给控制器
+  let error: string | undefined
+  rig.setSink((d) => zc.consume(d))
+  try {
+    await zc.sendFiles(paths, { overwrite: mode, screenTail: () => tail.slice(-500) })
+    // 3) 等远端 rz 退出、提示符回来（否则下一条 cd / rz 会被 rz 吃掉）
+    await waitForPrompt(() => tail, 4000)
+  } catch (e) {
+    error = (e as Error)?.message ?? String(e)
+  } finally {
+    rig.setSink(null)
+    try {
+      zc.destroy()
+    } catch {
+      /* ignore */
     }
   }
+  if (!error && eventErrors.length > 0) error = eventErrors.join('；')
+  return { skipped, mode, ...(error ? { error } : {}) }
 }
 
 /** 造一个本地源目录（默认：a.txt + sub/b.txt） */

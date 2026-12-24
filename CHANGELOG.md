@@ -1,3 +1,34 @@
+## 0.4.24
+
+### 移除：rsync 目录同步（彻底砍掉，两边都不再提供）—— 配套桌面 0.9.9
+
+按 2026-12-24 用户决定：rsync 目录同步**彻底移除**（扩展 + 桌面）。它最初想做 SFTP 的替代 + 差分传输（穿得过堡垒机、整棵目录同步、传过的不重传），但堡垒机模式下支持很费劲（要在已认证会话的 pty 里注入 `rsync --server`、处理终端噪声和收尾），真机上大文件传到 ~95% 会停住的已知问题也一直没定位到根因；而替代路径已经够用：SFTP（直连）、`rz`/`sz`（目录先打 `tar`/`zip`）、部署任务上传、`bastion_write` 单文件。桌面侧改动见 `bastion-shell` 的 CHANGELOG 0.9.9。
+
+**删掉的代码 / 命令 / 设置 / 测试**
+
+- 源码：删 `src/rsyncBridge.ts`、`src/rsyncTransfer.ts`；`src/extension.ts` 去掉 `bastion.rsyncSyncToSession` 注册；`src/terminal.ts` 去掉只给 rsync 桥用的独占通道（`rawBridge` 字段、`hasRawBridge`/`acquireRawBridge`/`releaseRawBridge`/`writeRawBridge`/`signalRemote`、`stream.on('data')` 的 `rawBridge` 分支、`close` 里 `bridge.onClose()`、`stderr` 的 `!rawBridge` 条件；zmodem 逻辑不变）。
+- `package.json`：去掉 `activationEvents` / `contributes.commands` / `menus`（命令面板 + 资源管理器右键）里的 `bastion.rsyncSyncToSession`，去掉设置 `bastion.rsyncEnabled`、`bastion.rsyncPath`。
+- 测试：删 `src/test/rsyncBridge.test.ts`（28）、`rsyncBridgeFuzz.test.ts`（4）、`rsyncE2E.test.ts`（3）、`rsyncE2EMatrix.test.ts`（16），共 51 条。
+- 工具：删 `tools/rsync-e2e/`（`run-e2e.ps1`、`setup-wsl.sh`）。
+- 其它清理：`core/commandSummary.ts` 常见命令表去掉 `rsync`；`core/mcpTools.ts`、`core/transferPath.ts`、`transferPath.test.ts`、`transferE2E.test.ts` 里把「目录用 rsync」的措辞改为「打包 `tar`/`zip` 或走部署任务」。
+
+**通用 SSH 测试台（保留下来）**
+
+- `src/test/rsyncE2Ekit.ts` → `src/test/transferE2Ekit.ts`（`transferE2E.test.ts`、`debug-transfer.ts` 同步改 import）；rsync 专用部分（`RsyncBridgeChannel`、`channelOf`、`localRsync` 等）删除，保留 rig / exec / sftp 读取 / `q` 等通用工具。
+- `tools/rsync-e2e/` → 通用 **`tools/ssh-testbed/`**：`setup-wsl.sh` 只装 `openssh-server lrzsz`（不再装 rsync），保留 `bastiontest`（仅密钥）、监听 `127.0.0.1:2222`、key 路径 `%LOCALAPPDATA%\Temp\bastion-e2e\id_ed25519_<port>`、远端目录 `/tmp/bastion-e2e/dst`、幂等可重跑；新增 `README.md`（用法 / 固定约定 / 能测什么）。部署引擎与传输 e2e 都用它。
+- `transferE2E.test.ts` 按新测试台改写（仍是 3 条；无 `BASTION_E2E_*` 环境变量时自动跳过）：用例 1 断言测试台**有 lrzsz**（rz/sz/tar/md5sum 为是）；用例 2/3 用生产的 `ZmodemSessionController` + `NodeFsZmodemIo` 接 SSH pty 提供**真实 `rzUpload`**，验证真 `rz` 上传后的远端权限/可读性与中文/空格文件名（旧的「测试台没装 lrzsz」前提已不成立：0.4.1 删 base64 后那两条本就走不通）。
+
+**文档**
+
+- README：顶部桌面说明改为「rsync 已在 0.4.24 / 桌面 0.9.9 彻底移除」+ 替代路径；「近期要点」更新为 0.4.13–0.4.24；删掉「用 rsync 增量同步」整节，换成「目录 / 大文件怎么传（rsync 已移除）」；命令表删 `bastion.rsyncSyncToSession`；「rsync 桥的端到端测试台」整节换成「本地 SSH 测试台（`tools/ssh-testbed`）」；测试数 `1172` → `1121`。
+- `docs/cli.md`：去掉「目录同步（rsync）」，改成目录/大文件打包 `tar`/`zip` 走 SFTP/rz 或部署任务（rsync 已在 0.4.24 移除）。
+- `docs/two-flavors.md`：顶部现状表「还没做 | rsync…」改为「rsync 目录同步：已彻底移除（0.4.24 / 桌面 0.9.9）；目录请打包 tar/zip 或走部署任务」，表头版本更新为 0.4.24 / 0.9.9；2026-09 历史表保留（该行标「历史」）。
+- 版本：`package.json` `0.4.24`；`src/cli/main.ts` `VERSION = '0.4.24-cli'`。
+
+**测试**：扩展 `npm test`：**1121 项 / 1118 通过 / 0 失败 / 3 跳过**（0.4.23 为 1172 / 1150 / 0 / 22；删掉 51 条 rsync 测试；3 条 `transferE2E` 仍因未设测试台环境变量跳过）；`check:core/load/requires/assets/cycles/unused` 全过；`check-cycles`：229 个模块、0 个新增环（已知遗留 5）。
+- 本地测试台（已装 lrzsz 的 WSL Debian，`127.0.0.1:2222`）实跑 `transferE2E.test.js`：**3/3 通过**，连跑两次均通过（真 `rz -y` 上传；远端文件权限 644、内容一致；测试产生的临时文件已清理）。
+- `tools/ssh-testbed/setup-wsl.sh` 过 `bash -n`（未重跑覆盖现有测试台；脚本幂等：key 已存在不覆盖、缺包才装、sshd 重启、远端目录清空重建）。
+
 ## 0.4.23
 
 ### 桌面版 0.9.8 全量对齐（配套版）：`--proxy` 撞名修复 + 共享部署任务/报告 + CLI 部署引擎 + 传输历史/ssh-config/监控下沉

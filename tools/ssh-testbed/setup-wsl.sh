@@ -1,20 +1,23 @@
 #!/usr/bin/env bash
-# 搭一个「本地端到端测试台」：WSL 里一个只听 127.0.0.1:2222 的 sshd + rsync。
+# 搭一个本地真 SSH 测试台：WSL 里一个只听 127.0.0.1:2222 的 sshd（带 lrzsz）。
 #
-# 目的：让 rsync 桥能在**真机之外**被完整验证 —— 真 SSH 连接、真 pty 会话、真注入、
-# 真过滤器、真收尾，客户端用 Windows 上的 rsync.exe。前面那三个只有真机才暴露的 bug
-# （过滤器方向接错、raw 竞态、文件带斜杠）都该被这套拦住。
+# 用途：让传输 / 部署的端到端测试在**真机之外**跑真 SSH + 真 pty + 真 lrzsz：
+#   - `src/test/transferE2E.test.ts`：真 ZMODEM（rz）上传、权限可读、中文/空格文件名；
+#   - 部署引擎 e2e（真 SSH 直连档案、rz 上传、多阶段会话复用等）。
+# 不连任何真实堡垒机/生产机器；测试台只监听回环地址。
 #
 # 用法（Windows 侧，管理员不需要，WSL 允许 -u root）：
-#   wsl -u root -d Ubuntu -- bash /mnt/c/.../tools/rsync-e2e/setup-wsl.sh
+#   wsl -u root -d Debian -- bash /mnt/c/.../tools/ssh-testbed/setup-wsl.sh 2222
+#   （可选的第一个参数是端口，默认 2222；多发行版/多套测试台用不同端口区分）
 #
-# 它做的事（都可逆）：
-#   1. 装 openssh-server + rsync（缺才装）
+# 它做的事（可逆、可重复跑）：
+#   1. 装 openssh-server + lrzsz（缺才装；rz 上传与 sz 下载都要 lrzsz）
 #   2. 建测试用户 bastiontest（**只允许密钥登录**，没有密码）
-#   3. 生成一对测试密钥：私钥复制到 Windows 临时目录给测试用
-#   4. 写 /etc/ssh/bastiontest-sshd_config：Port 2222 / ListenAddress 127.0.0.1 / 只允许 bastiontest
+#   3. 生成一对测试密钥：私钥复制到 Windows 临时目录
+#      `%LOCALAPPDATA%\Temp\bastion-e2e\id_ed25519_<port>`（**路径/文件名固定**，e2e 脚本依赖它）
+#   4. 写 /etc/ssh/bastiontest-sshd_config：Port <port> / ListenAddress 127.0.0.1 / 只允许 bastiontest
 #   5. 起 sshd（已在跑就先停掉重启）
-#   6. 建远端测试目录 /tmp/bastion-e2e/dst
+#   6. 建远端测试目录 /tmp/bastion-e2e/dst（每次清空重建）
 set -euo pipefail
 
 PORT="${1:-2222}"
@@ -36,19 +39,20 @@ fi
 # 密钥按端口区分：这样可以在多个发行版上各搭一套测试台（2222 / 2223……）互不覆盖
 KEY="$WIN_KEY_DIR/id_ed25519_$PORT"
 
-echo "=== 1) 装包 ==="
+echo "=== 1) 装包（openssh-server + lrzsz） ==="
 if command -v apt-get >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
-  apt-get install -y -qq openssh-server rsync >/dev/null
+  apt-get install -y -qq openssh-server lrzsz >/dev/null
 elif command -v dnf >/dev/null 2>&1; then
-  dnf install -y -q openssh-server rsync >/dev/null
+  dnf install -y -q openssh-server lrzsz >/dev/null
 elif command -v yum >/dev/null 2>&1; then
-  yum install -y -q openssh-server rsync >/dev/null
+  yum install -y -q openssh-server lrzsz >/dev/null
 else
   echo "!! 不认识的发行版，没法装包"; exit 1
 fi
-echo "rsync: $(rsync --version | head -1)"
+echo "rz   : $(command -v rz || echo '没找到')"
+echo "sz   : $(command -v sz || echo '没找到')"
 echo "sshd : $(command -v sshd || ls /usr/sbin/sshd)"
 
 echo "=== 2) 测试用户 $TESTUSER（只允许密钥） ==="
@@ -75,7 +79,7 @@ SFTP_SERVER=""
 for p in /usr/lib/openssh/sftp-server /usr/libexec/openssh/sftp-server /usr/lib/ssh/sftp-server; do
   if [ -x "$p" ]; then SFTP_SERVER="$p"; break; fi
 done
-echo "sftp-server: ${SFTP_SERVER:-没找到（测试会退回 base64 over exec 校验）}"
+echo "sftp-server: ${SFTP_SERVER:-没找到（SFTP 校验会退回 base64 over exec）}"
 cat > "$CONF" <<EOF
 Port $PORT
 ListenAddress 127.0.0.1
@@ -90,7 +94,7 @@ UsePAM no
 AllowUsers $TESTUSER
 StrictModes no
 PrintMotd no
-# 测试要用 sftp 子系统把远端文件读回来做校验（精简配置里不写这行就没有 sftp）
+# sftp 子系统（精简配置里不写这行就没有 sftp；e2e 用它或 base64 over exec 校验远端文件）
 Subsystem sftp ${SFTP_SERVER:-/usr/lib/openssh/sftp-server}
 EOF
 

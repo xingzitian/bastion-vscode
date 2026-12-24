@@ -269,7 +269,7 @@ const TAIL_DESC =
 
 const PUSH_DESC =
   '把一个**本机文件**传到远端（走 rz / ZMODEM，和用户在终端里敲 rz 是同一套实现）。\n' +
-  '- 只支持**单个文件**；目录请先在本地打包（tar/zip），或让用户用部署任务/rsync 传；\n' +
+  '- 只支持**单个文件**；目录请先在本地打包（tar/zip），或让用户用部署任务上传（目录可先打包 tar/zip）；\n' +
   '- `remoteDir` 会先 `cd` 过去再传（rz 只能传到会话当前目录），不传就传到当前目录；\n' +
   '- 远端已有同名文件时按用户设置 `bastion.uploadOverwrite` 处理（skip 会**跳过并告诉你**）。'
 

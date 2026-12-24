@@ -118,7 +118,7 @@ BASTIONSHELL_DEBUG=vvv bastionshell serve xzt # 环境变量等价
 | 工具数 | 15 | 15（`connect` / `write` / `read` 已对齐） |
 | 行动面板 | ✅ 右侧停靠 / 独立网页 | ✅ `/ui`（可按会话筛） |
 | 传输期键盘锁 / zmodem rz-sz | ✅ | 键盘锁 ❌；`rz`/`sz` 在 `ui` 模式 ✅（桌面终端那条 WS，文件落在 `~/Downloads/BastionShell`），`serve` 的网页终端 ❌ |
-| 部署任务 / 端口转发 / 目录同步 | ✅ | **部署任务**：`ui` 模式（= 桌面版，HTTP `/api/deploy/*` + 共享 `deploy-tasks`/`deploy-reports`）✅；独立 CLI 子命令 ❌（`0.4.23` 起）。**端口转发**：`ui` 模式 ✅。**目录同步（rsync）**：❌（两边都未完成） |
+| 部署任务 / 端口转发 | ✅ | **部署任务**：`ui` 模式（= 桌面版，HTTP `/api/deploy/*` + 共享 `deploy-tasks`/`deploy-reports`）✅；独立 CLI 子命令 ❌（`0.4.23` 起）。**端口转发**：`ui` 模式 ✅。目录/大文件：打包 `tar`/`zip` 走 SFTP/rz 或部署任务（rsync 已在 0.4.24 移除） |
 | 凭据存储 | SecretStorage | **不落盘**：密钥认证，或每次问密码（桌面把 DPAPI 密码经 stdin 交给 `ui` 进程，也只在内存里） |
 | 共享文件 | `~/.bastionshell/*`（profiles / habits / 账本） | 同一份 ✅ |
 

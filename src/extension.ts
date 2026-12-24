@@ -108,7 +108,6 @@ import { loadBindings, saveBindings, unbind as unbindBinding } from './core/sess
 import { openConfigFile, openHabitsFile, showLog, pickOverwriteMode, openDangerRules, pickConnectionDebug } from './configCmd'
 import { generateMenuRule } from './menuCmd'
 import { toggleBroadcast, toggleBroadcastMode } from './broadcastCmd'
-import { rsyncSyncToSession } from './rsyncTransfer'
 import {
   OverviewProvider,
   setOverviewProvider,
@@ -293,10 +292,6 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('bastion.sendLastReportToAI', sendLastReportToAI),
     vscode.commands.registerCommand('bastion.toggleBroadcast', toggleBroadcast),
     vscode.commands.registerCommand('bastion.toggleBroadcastMode', toggleBroadcastMode),
-    // 右键菜单：用 rsync 增量同步（文件或目录）到当前会话。参数来自资源管理器右键
-    vscode.commands.registerCommand('bastion.rsyncSyncToSession', (uri?: vscode.Uri, uris?: vscode.Uri[]) =>
-      rsyncSyncToSession(uri, uris)
-    ),
     vscode.commands.registerCommand('bastion.pickOverwriteMode', pickOverwriteMode),
     // 查看/复制 MCP 端点信息（URL、token、给其它 AI 客户端的配置片段）
     vscode.commands.registerCommand('bastion.manageCredentials', () => {

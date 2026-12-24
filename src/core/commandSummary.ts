@@ -72,8 +72,7 @@ const NEEDS_SUBCOMMAND = new Set([
   'curl',
   'wget',
   'ssh',
-  'scp',
-  'rsync'
+  'scp'
 ])
 
 /** 前缀词：跳过它们取真正的命令 */
@@ -219,4 +218,3 @@ export function normalizeWhy(why: string | undefined, max = 60): string {
   if (!s) return ''
   return s.length > max ? s.slice(0, max - 1) + '…' : s
 }
-

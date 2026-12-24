@@ -1,9 +1,9 @@
-// 调试：把 base64 降级上传过程中**每条远端命令和输出**都打出来
+// 调试：把上传过程中**每条远端命令和输出**都打出来（连本地测试台；见 tools/ssh-testbed/）
 import '../testkit/vscode-stub'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
-import { connectRig, REMOTE_BASE, q } from './rsyncE2Ekit'
+import { connectRig, REMOTE_BASE, q, rzUploadViaRig } from './transferE2Ekit'
 import { clearCapabilities, pushPath, type TransferSession } from '../core/transferPath'
 
 async function main(): Promise<void> {
@@ -18,6 +18,7 @@ async function main(): Promise<void> {
       return out
     },
     exitCode: () => 0,
+    rzUpload: (paths) => rzUploadViaRig(rig, paths, 'overwrite', REMOTE_BASE),
     overwriteMode: () => 'overwrite',
     log: (m) => console.log(`  [log] ${m}`)
   }
