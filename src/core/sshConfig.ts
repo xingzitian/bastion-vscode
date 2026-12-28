@@ -8,7 +8,10 @@
  *   - `Host` 可多个模式、可含 `*` `?` `!`；**只有纯字面量**才会生成档案，通配块只贡献默认值；
  *   - `Include` 按出现位置就地展开（`~`、相对路径按 `~/.ssh`、通配、防环）；
  *   - 没写 `IdentityFile` 时按 OpenSSH 的默认顺序：`~/.ssh/id_ed25519` → `id_ecdsa` → `id_rsa` → 系统 agent → 密码；
- *   - `ProxyJump` / `ProxyCommand` 我们**暂不支持**（我们只有本地 socks5/http 代理）→ 标记跳过，不导成直连；
+ *   - `ProxyCommand` 仍**不支持** → 标记跳过，不导成直连；
+ *   - `ProxyJump`：默认（不传 `resolveProxyJump`）仍标记跳过（桌面 / CLI / 旧行为）；扩展导入传
+ *     `resolveProxyJump: true` 时解析成档案的 `jump`（可多跳、可命中本 config 的 Host 或现有档案、
+ *     支持 `none` 与 `[user@]host[:port]`）→ 见 `resolveProxyJumpTargets`；
  *   - `Match` 块不支持 → 跳过 + 提示；`IdentityFile` 多个只取第一个（我们模型只有一条路径）。
  *
  * 只读：不写 `~/.ssh/config`、不复制私钥、不改 known_hosts。
@@ -27,6 +30,28 @@ export interface SshConfigImportOptions {
   agentAvailable?: () => boolean
   /** 覆盖文件存在判断（测试用） */
   exists?: (p: string) => boolean
+  /**
+   * 是否解析 `ProxyJump`（0.4.25 扩展导入用）。默认 false = 保持旧行为：
+   * ProxyJump / ProxyCommand 一律标 `skip`（reason `'proxy'`）。
+   */
+  resolveProxyJump?: boolean
+  /**
+   * 解析 ProxyJump 目标时可命中的现有档案（name → aliases → host[+user/port]）。
+   * 只读：绝不修改现有档案；其 `jump` 链不满足多跳要求时目标跳过并说明。
+   */
+  existingProfiles?: SshConfigExistingProfile[]
+}
+
+/** 解析 ProxyJump 目标时对现有档案的最小视图（不修改现有档案） */
+export interface SshConfigExistingProfile {
+  name: string
+  aliases?: string[]
+  host?: string
+  port?: number
+  username?: string
+  jump?: string
+  /** 只有显式 'bastion' 会被拒绝当跳板（真实调用传 getProfiles() 的完整档案，已归一化） */
+  mode?: 'direct' | 'bastion'
 }
 
 export interface SshConfigImportProfile {
@@ -38,6 +63,8 @@ export interface SshConfigImportProfile {
   privateKeyPath?: string
   aliases?: string[]
   mode: 'direct'
+  /** 经跳板机（0.4.25+，由 ProxyJump 解析得到）：指向另一个档案的 name；无跳板时省略 */
+  jump?: string
 }
 
 export type SshConfigSkipReason = 'proxy' | 'wildcard' | 'duplicate'
@@ -46,6 +73,8 @@ export interface SshConfigImportHost {
   profile: SshConfigImportProfile
   /** 备注（预览/结果里给人看） */
   notes: string[]
+  /** ProxyJump 原始值（没写就省略；`none` 也原样保留，方便 notes/排查） */
+  proxyJump?: string
   /** 非空 = 不能导入的原因（ProxyJump / ProxyCommand 等） */
   skip?: { reason: SshConfigSkipReason; detail: string }
 }
@@ -380,6 +409,632 @@ export function mergeImportedProfiles<T extends { name: string; aliases?: string
   return { profiles: result, added, overwritten, skipped, warnings }
 }
 
+// ───────────────────────── ProxyJump 解析（0.4.25） ─────────────────────────
+
+/** 跳板链最大跳数（与连接侧 `MAX_JUMP_HOPS` 对齐；超过就跳过并说明） */
+export const MAX_PROXY_JUMP_HOPS = 8
+
+/** ProxyJump 里的一跳：`[user@]host[:port]` */
+export interface ProxyJumpRef {
+  /** 原始文本（如 `ops@jump:2222`） */
+  raw: string
+  user?: string
+  host: string
+  port?: number
+}
+
+/**
+ * 拆 `ProxyJump` 原始值：`none`/空 → `[]`；逗号分隔的每一跳 → `{ user?, host, port?, raw }`。
+ * 支持 `alias`、`user@alias`、`alias:port`、`user@host:port`、`[::1]:22`。
+ */
+export function parseProxyJumpRefs(raw: string | undefined): ProxyJumpRef[] {
+  const text = (raw ?? '').trim()
+  if (!text || text.toLowerCase() === 'none') return []
+  const out: ProxyJumpRef[] = []
+  for (const part of text.split(',')) {
+    const rawHop = part.trim()
+    if (!rawHop) continue
+    let rest = rawHop
+    let user: string | undefined
+    const at = rest.indexOf('@')
+    if (at > 0) {
+      user = rest.slice(0, at).trim() || undefined
+      rest = rest.slice(at + 1).trim()
+    }
+    if (!rest) continue
+    let host = rest
+    let port: number | undefined
+    if (rest.startsWith('[')) {
+      const close = rest.indexOf(']')
+      if (close > 0) {
+        host = rest.slice(1, close)
+        const tail = rest.slice(close + 1)
+        if (/^:\d+$/.test(tail)) port = Number(tail.slice(1))
+      }
+    } else {
+      const colon = rest.lastIndexOf(':')
+      if (colon > 0 && /^\d+$/.test(rest.slice(colon + 1))) {
+        port = Number(rest.slice(colon + 1))
+        host = rest.slice(0, colon)
+      }
+    }
+    host = host.trim()
+    if (!host) continue
+    out.push({ raw: rawHop, host, ...(user !== undefined ? { user } : {}), ...(port !== undefined ? { port } : {}) })
+  }
+  return out
+}
+
+/** 交给 `resolveProxyJumpTargets` 的候选（parse 内部的中间结构，导出方便单测） */
+export interface ProxyJumpResolveHostInput {
+  name: string
+  aliases?: string[]
+  host: string
+  port: number
+  username: string
+  /** ProxyJump 原始值（未解析；可含 none / 逗号多跳 / user@host:port） */
+  proxyJump?: string
+  /** 该候选本身已有的跳过原因（如 ProxyCommand）；带 skip 的候选不解析跳板，也不能当跳板 */
+  skip?: { reason: SshConfigSkipReason; detail: string }
+}
+
+export interface ProxyJumpResolveOptions {
+  existingProfiles?: SshConfigExistingProfile[]
+  /** 最大跳数（默认 MAX_PROXY_JUMP_HOPS = 8） */
+  maxHops?: number
+}
+
+export interface ProxyJumpResolveHostResult {
+  /** 解析出的紧邻跳板档案 name；无跳板 = 省略 */
+  jump?: string
+  /** 完整跳板链（根 → … → 紧邻本候选的跳板）；无跳板 = [] */
+  chain: string[]
+  /** ProxyJump 原始值（原样；没写就省略） */
+  proxyJump?: string
+  /** 要追加到候选 notes 的说明（如 `经跳板机 A → B`） */
+  notes: string[]
+  /** 未解析成功时：reason 固定 'proxy'，detail 说明具体原因 */
+  skip?: { reason: SshConfigSkipReason; detail: string }
+}
+
+interface ProxyJumpConfigNode {
+  input: ProxyJumpResolveHostInput
+  name: string
+  key: string
+  refs: ProxyJumpRef[]
+  /** 作为别人的 hop 且自身没有 ProxyJump 时，由父链指定的 jump（指向更靠近客户端的一跳） */
+  impliedJump?: string
+  impliedBy?: string
+  /** 自身 ProxyJump 解析成功的结果（hops = 根 → … → 紧邻自己的跳板） */
+  own?: { hops: string[]; jump: string }
+}
+
+type ProxyJumpIdentity =
+  | { kind: 'config'; node: ProxyJumpConfigNode }
+  | { kind: 'existing'; profile: SshConfigExistingProfile }
+
+interface ChainOk {
+  ok: true
+  hops: string[]
+  inclusive: string[]
+}
+type ChainRes = ChainOk | { ok: false; error: string }
+
+interface FinalOk {
+  ok: true
+  hops: string[]
+  inclusive: string[]
+  jump?: string
+}
+type FinalRes = FinalOk | { ok: false; error: string }
+
+function uniqueExistingProfiles(list: SshConfigExistingProfile[]): SshConfigExistingProfile[] {
+  const seen = new Set<string>()
+  const out: SshConfigExistingProfile[] = []
+  for (const e of list) {
+    const k = e.name.trim().toLowerCase()
+    if (seen.has(k)) continue
+    seen.add(k)
+    out.push(e)
+  }
+  return out
+}
+
+/** 判断 needle 是否按顺序出现在 haystack 里（子序列；名字忽略大小写） */
+function isNameSubsequence(needle: string[], haystack: string[]): boolean {
+  if (needle.length === 0) return true
+  let j = 0
+  for (const s of haystack) {
+    if (j < needle.length && s.toLowerCase() === needle[j].toLowerCase()) j++
+  }
+  return j === needle.length
+}
+
+/**
+ * 把一组 Host 候选的 `ProxyJump` 解析成 `jump`（纯函数，不读文件、不碰现有档案）。
+ *
+ * 规则（0.4.25 契约 §4）：
+ *   - `none`/空 → 无跳板，正常导入；
+ *   - `A,B` = 客户端 → A → B → 目标 ⇒ 目标 jump = B，B jump = A（每 hop 指向更靠近客户端的一跳）；
+ *     自身有 ProxyJump 的 hop 递归解析（其链必须覆盖父链要求的前置跳，否则目标跳过）；
+ *   - 每个目标 `[user@]host[:port]`：① 本 config 的 Host 候选（名字/别名 → HostName；给了 user/port 要一致）
+ *     → ② 现有档案（name → aliases → host[+user/port]）→ ③ 找不到 → 目标跳过；
+ *   - 现有档案绝不修改：多跳里现有 hop 的现有 jump 链不覆盖前置跳 → 目标跳过并说明；
+ *   - 成环 / 超过 maxHops / 跳板是 bastion 档案 / 跳板候选自身被跳过（ProxyCommand）→ 目标跳过；
+ *   - 不合成 config 里不存在的新 host。
+ */
+export function resolveProxyJumpTargets(
+  hosts: ProxyJumpResolveHostInput[],
+  opts: ProxyJumpResolveOptions = {}
+): Map<string, ProxyJumpResolveHostResult> {
+  const maxHops = opts.maxHops && opts.maxHops > 0 ? opts.maxHops : MAX_PROXY_JUMP_HOPS
+  const existing = opts.existingProfiles ?? []
+
+  const nodes: ProxyJumpConfigNode[] = hosts.map((input) => ({
+    input,
+    name: input.name,
+    key: 'c:' + input.name.trim().toLowerCase(),
+    refs: parseProxyJumpRefs(input.proxyJump)
+  }))
+  const nodeByName = new Map<string, ProxyJumpConfigNode>()
+  const nodeByAlias = new Map<string, ProxyJumpConfigNode>()
+  const configByHost = new Map<string, ProxyJumpConfigNode[]>()
+  const exByName = new Map<string, SshConfigExistingProfile>()
+  const exByAlias = new Map<string, SshConfigExistingProfile[]>()
+  const exByHost = new Map<string, SshConfigExistingProfile[]>()
+  const keyName = new Map<string, string>()
+
+  for (const n of nodes) {
+    keyName.set(n.key, n.name)
+    nodeByName.set(n.name.trim().toLowerCase(), n)
+    nodeByAlias.set(n.name.trim().toLowerCase(), n)
+    for (const a of n.input.aliases ?? []) {
+      const k = String(a).trim().toLowerCase()
+      if (k) nodeByAlias.set(k, n)
+    }
+    const hk = n.input.host.trim().toLowerCase()
+    if (hk) configByHost.set(hk, [...(configByHost.get(hk) ?? []), n])
+  }
+  for (const e of existing) {
+    const ek = 'e:' + e.name.trim().toLowerCase()
+    keyName.set(ek, e.name)
+    exByName.set(e.name.trim().toLowerCase(), e)
+    for (const a of e.aliases ?? []) {
+      const k = String(a).trim().toLowerCase()
+      if (k) exByAlias.set(k, [...(exByAlias.get(k) ?? []), e])
+    }
+    if (e.host) {
+      const k = e.host.trim().toLowerCase()
+      if (k) exByHost.set(k, [...(exByHost.get(k) ?? []), e])
+    }
+  }
+
+  const describe = (username: string | undefined, host: string | undefined, port: number | undefined): string =>
+    `${username ?? '?'}@${host ?? '?'}:${port ?? 22}`
+
+  /** 引用里给了 user/port 时，候选/现有档案的账号与端口必须一致（不能悄悄覆盖） */
+  function refMatches(ref: ProxyJumpRef, username: string | undefined, port: number | undefined): boolean {
+    if (ref.user !== undefined) {
+      if (!username || username.trim().toLowerCase() !== ref.user.trim().toLowerCase()) return false
+    }
+    if (ref.port !== undefined) {
+      if ((port ?? 22) !== ref.port) return false
+    }
+    return true
+  }
+
+  /** 解析 ProxyJump 里的一跳（config 候选 → 现有档案 → 找不到） */
+  function resolveRef(ref: ProxyJumpRef): { id?: ProxyJumpIdentity; error?: string } {
+    const key = ref.host.trim().toLowerCase()
+    let mismatch = ''
+
+    // ① 本 config 的 Host 候选：名字/别名精确命中优先，其次 HostName
+    let pool: ProxyJumpConfigNode[] = []
+    const byAlias = nodeByAlias.get(key)
+    if (byAlias) pool = [byAlias]
+    else {
+      const byHost = configByHost.get(key)
+      if (byHost) pool = byHost
+    }
+    if (pool.length > 0) {
+      const hit = pool.filter((n) => refMatches(ref, n.input.username, n.input.port))
+      if (hit.length === 1) {
+        if (hit[0].input.skip) {
+          return { error: `ProxyJump 目标不可导入：${hit[0].name}（${hit[0].input.skip.detail}）` }
+        }
+        return { id: { kind: 'config', node: hit[0] } }
+      }
+      if (hit.length > 1) {
+        return {
+          error: `ProxyJump 目标「${ref.raw}」匹配到多个 Host 候选（${hit.map((n) => n.name).join('、')}），无法确定用哪个`
+        }
+      }
+      const p = pool[0].input
+      mismatch = `配置里的 Host「${pool[0].name}」是 ${describe(p.username, p.host, p.port)}，与引用不一致`
+    }
+
+    // ② 现有档案：name → aliases → host（给了 user/port 时一并匹配）
+    const exName = exByName.get(key)
+    if (exName && refMatches(ref, exName.username, exName.port)) return { id: { kind: 'existing', profile: exName } }
+    if (exName && !mismatch) {
+      mismatch = `现有档案「${exName.name}」是 ${describe(exName.username, exName.host, exName.port)}，与引用不一致`
+    }
+    const aliasHits = uniqueExistingProfiles(exByAlias.get(key) ?? [])
+    if (aliasHits.length > 0) {
+      const hit = aliasHits.filter((e) => refMatches(ref, e.username, e.port))
+      if (hit.length === 1) return { id: { kind: 'existing', profile: hit[0] } }
+      if (hit.length > 1) {
+        return {
+          error: `ProxyJump 目标「${ref.raw}」匹配到多个现有档案（${hit.map((e) => e.name).join('、')}），无法确定用哪个`
+        }
+      }
+      if (!mismatch) {
+        mismatch = `现有档案「${aliasHits[0].name}」是 ${describe(aliasHits[0].username, aliasHits[0].host, aliasHits[0].port)}，与引用不一致`
+      }
+    }
+    const hostHits = uniqueExistingProfiles(exByHost.get(key) ?? [])
+    if (hostHits.length > 0) {
+      const hit = hostHits.filter((e) => refMatches(ref, e.username, e.port))
+      if (hit.length === 1) return { id: { kind: 'existing', profile: hit[0] } }
+      if (hit.length > 1) {
+        return {
+          error: `ProxyJump 目标「${ref.raw}」匹配到多个现有档案（${hit.map((e) => e.name).join('、')}），无法确定用哪个`
+        }
+      }
+      if (!mismatch) {
+        mismatch = `现有档案「${hostHits[0].name}」是 ${describe(hostHits[0].username, hostHits[0].host, hostHits[0].port)}，与引用不一致`
+      }
+    }
+    return { error: `ProxyJump 目标找不到：${ref.raw}${mismatch ? `（${mismatch}）` : ''}` }
+  }
+
+  /** 沿已生成的 jump 指针（或现有档案的 jump）找最终档案；name 优先、再 aliases */
+  function resolveFinal(jump: string): { id?: ProxyJumpIdentity; error?: string } {
+    const key = jump.trim().toLowerCase()
+    const cn = nodeByName.get(key)
+    if (cn) return { id: { kind: 'config', node: cn } }
+    const en = exByName.get(key)
+    if (en) return { id: { kind: 'existing', profile: en } }
+    const ca = nodeByAlias.get(key)
+    if (ca) return { id: { kind: 'config', node: ca } }
+    const aliasHits = uniqueExistingProfiles(exByAlias.get(key) ?? [])
+    if (aliasHits.length === 1) return { id: { kind: 'existing', profile: aliasHits[0] } }
+    if (aliasHits.length > 1) {
+      return { error: `跳板机别名「${jump}」命中多个现有档案（${aliasHits.map((e) => e.name).join('、')}），有歧义` }
+    }
+    return { error: `ProxyJump 目标找不到：${jump}` }
+  }
+
+  // ── 链计算（inclusive：根 → … → 该 hop 本身；hops：根 → … → 紧邻该 hop 的跳板） ──
+  const visiting = new Set<string>()
+  const stack: string[] = []
+  function cycleRes(key: string): { ok: false; error: string } {
+    const idx = stack.indexOf(key)
+    const names = [...stack.slice(idx >= 0 ? idx : 0).map((k) => keyName.get(k) ?? k), keyName.get(key) ?? key]
+    return { ok: false, error: `ProxyJump 链成环：${names.join(' → ')}` }
+  }
+
+  /** 现有档案作为 hop 时的完整链（只读：绝不改现有档案；其 jump 链不完整/成环/不是直连 → 报错） */
+  function existingInclusive(ex: SshConfigExistingProfile): ChainRes {
+    if (ex.mode === 'bastion') {
+      return { ok: false, error: `跳板机「${ex.name}」是堡垒机档案（mode=bastion）—— 只支持直连档案当跳板` }
+    }
+    const key = 'e:' + ex.name.trim().toLowerCase()
+    if (visiting.has(key)) return cycleRes(key)
+    visiting.add(key)
+    stack.push(key)
+    try {
+      const jump = (ex.jump ?? '').trim()
+      if (!jump) return { ok: true, hops: [], inclusive: [ex.name] }
+      const r = resolveFinal(jump)
+      if (!r.id) {
+        if (r.error && r.error.startsWith('ProxyJump 目标找不到')) {
+          return { ok: false, error: `现有档案「${ex.name}」的 jump 指向的档案「${jump}」不存在（无法自动改现有档案的 jump）` }
+        }
+        return { ok: false, error: r.error ?? `现有档案「${ex.name}」的 jump 指向的档案「${jump}」不存在` }
+      }
+      const prev = inclusiveOf(r.id)
+      if (!prev.ok) return prev
+      const hops = prev.inclusive
+      if (hops.length > maxHops) {
+        return { ok: false, error: `ProxyJump 链过长（超过 ${maxHops} 跳）：${hops.concat(ex.name).join(' → ')}` }
+      }
+      return { ok: true, hops, inclusive: hops.concat(ex.name) }
+    } finally {
+      visiting.delete(key)
+      stack.pop()
+    }
+  }
+
+  function inclusiveOf(id: ProxyJumpIdentity): ChainRes {
+    if (id.kind === 'existing') return existingInclusive(id.profile)
+    return configInclusive(id.node)
+  }
+
+  /** 候选作为 hop 时的完整链：自身有 ProxyJump 用自身链，没有则用父链隐含的 jump */
+  function configInclusive(node: ProxyJumpConfigNode): ChainRes {
+    if (node.input.skip) {
+      return { ok: false, error: `ProxyJump 目标不可导入：${node.name}（${node.input.skip.detail}）` }
+    }
+    if (visiting.has(node.key)) return cycleRes(node.key)
+    visiting.add(node.key)
+    stack.push(node.key)
+    try {
+      if (node.refs.length > 0) {
+        const own = configOwn(node)
+        if (!own.ok) return own
+        return { ok: true, hops: own.hops, inclusive: own.hops.concat(node.name) }
+      }
+      if (node.impliedJump) {
+        const r = resolveFinal(node.impliedJump)
+        if (!r.id) return { ok: false, error: r.error ?? `ProxyJump 目标找不到：${node.impliedJump}` }
+        const prev = inclusiveOf(r.id)
+        if (!prev.ok) return prev
+        const hops = prev.inclusive
+        if (hops.length > maxHops) {
+          return { ok: false, error: `ProxyJump 链过长（超过 ${maxHops} 跳）：${hops.concat(node.name).join(' → ')}` }
+        }
+        return { ok: true, hops, inclusive: hops.concat(node.name) }
+      }
+      return { ok: true, hops: [], inclusive: [node.name] }
+    } finally {
+      visiting.delete(node.key)
+      stack.pop()
+    }
+  }
+
+  // ── 候选自身 ProxyJump 的解析（带事务：失败则回滚本次设下的 implied jump / 子结果） ──
+  let txDepth = 0
+  let txNodes: Array<{ node: ProxyJumpConfigNode; impliedJump?: string; impliedBy?: string; own?: { hops: string[]; jump: string } }> = []
+  function txRollback(): void {
+    for (const s of txNodes) {
+      s.node.impliedJump = s.impliedJump
+      s.node.impliedBy = s.impliedBy
+      s.node.own = s.own
+    }
+    txNodes = []
+  }
+
+  function configOwn(node: ProxyJumpConfigNode): { ok: true; hops: string[]; jump: string } | { ok: false; error: string } {
+    if (node.own) return { ok: true, hops: node.own.hops, jump: node.own.jump }
+    if (node.input.skip) return { ok: false, error: `ProxyJump 目标不可导入：${node.name}（${node.input.skip.detail}）` }
+    const root = txDepth === 0
+    if (root) {
+      txNodes = nodes.map((n) => ({ node: n, impliedJump: n.impliedJump, impliedBy: n.impliedBy, own: n.own }))
+    }
+    txDepth++
+    let res: { ok: true; hops: string[]; jump: string } | { ok: false; error: string }
+    try {
+      res = processChain(node)
+    } finally {
+      txDepth--
+    }
+    if (res.ok) {
+      node.own = { hops: res.hops, jump: res.jump }
+      if (root) txNodes = []
+      return res
+    }
+    if (root) txRollback()
+    return res
+  }
+
+  /** 把自己 ProxyJump 的 refs 依次接成链；hop 没有自身 ProxyJump 时给它设 implied jump */
+  function processChain(owner: ProxyJumpConfigNode): { ok: true; hops: string[]; jump: string } | { ok: false; error: string } {
+    const rawFull = (owner.input.proxyJump ?? '').trim()
+    const refs = owner.refs
+    const names: string[] = []
+    let prevInc: string[] | undefined
+    for (let i = 0; i < refs.length; i++) {
+      const ref = refs[i]
+      const resolved = resolveRef(ref)
+      if (!resolved.id) {
+        const ctx = refs.length > 1 && rawFull !== ref.raw ? `（ProxyJump ${rawFull}）` : ''
+        return { ok: false, error: `${resolved.error ?? `ProxyJump 目标找不到：${ref.raw}`}${ctx}` }
+      }
+      const id = resolved.id
+      if (i === 0) {
+        const inc = inclusiveOf(id)
+        if (!inc.ok) return inc
+        if (inc.inclusive.length > maxHops) {
+          return { ok: false, error: `ProxyJump 链过长（超过 ${maxHops} 跳）：${inc.inclusive.join(' → ')}` }
+        }
+        prevInc = inc.inclusive
+        names.push(idName(id))
+        continue
+      }
+      const required = names.slice()
+      if (id.kind === 'existing') {
+        const inc = existingInclusive(id.profile)
+        if (!inc.ok) return inc
+        if (!isNameSubsequence(required, inc.hops)) {
+          return {
+            ok: false,
+            error: `无法自动改现有档案的跳板链：现有档案「${id.profile.name}」的 jump 链（${inc.hops.length > 0 ? inc.hops.join(' → ') : '无'}）不覆盖 ${required.join(' → ')}（ProxyJump ${rawFull}）`
+          }
+        }
+        prevInc = inc.inclusive
+        names.push(idName(id))
+        continue
+      }
+      const target = id.node
+      if (target.input.skip) return { ok: false, error: `ProxyJump 目标不可导入：${target.name}（${target.input.skip.detail}）` }
+      if (target.refs.length > 0) {
+        const own = configOwn(target)
+        if (!own.ok) return own
+        if (!isNameSubsequence(required, own.hops)) {
+          return {
+            ok: false,
+            error: `ProxyJump 链冲突：跳板机「${target.name}」自身的 ProxyJump 链（${own.hops.length > 0 ? own.hops.join(' → ') : '无'}）不覆盖 ${required.join(' → ')}（ProxyJump ${rawFull}）；无法自动调整`
+          }
+        }
+        const inc = configInclusive(target)
+        if (!inc.ok) return inc
+        prevInc = inc.inclusive
+        names.push(idName(id))
+        continue
+      }
+      const want = required[required.length - 1]
+      if (target.impliedJump && target.impliedJump.toLowerCase() !== want.toLowerCase()) {
+        return {
+          ok: false,
+          error: `ProxyJump 链冲突：跳板机「${target.name}」需要同时指向「${target.impliedJump}」和「${want}」，无法同时满足（ProxyJump ${rawFull}）`
+        }
+      }
+      if (!target.impliedJump) {
+        target.impliedJump = want
+        target.impliedBy = owner.name
+      }
+      if (!prevInc) return { ok: false, error: `ProxyJump 目标找不到：${ref.raw}` }
+      prevInc = prevInc.concat(target.name)
+      names.push(idName(id))
+      if (prevInc.length > maxHops) {
+        return { ok: false, error: `ProxyJump 链过长（超过 ${maxHops} 跳）：${prevInc.join(' → ')}` }
+      }
+    }
+    const hops = prevInc ?? []
+    if (hops.length > maxHops) {
+      return { ok: false, error: `ProxyJump 链过长（超过 ${maxHops} 跳）：${hops.join(' → ')}` }
+    }
+    const jump = names[names.length - 1]
+    if (!jump) return { ok: false, error: `ProxyJump 无法解析：${rawFull}` }
+    return { ok: true, hops, jump }
+  }
+
+  function idName(id: ProxyJumpIdentity): string {
+    return id.kind === 'config' ? id.node.name : id.profile.name
+  }
+
+  // 先把所有自带 ProxyJump 的候选解析一遍（建立隐含 jump），再做最终指针校验
+  for (const n of nodes) {
+    if (n.refs.length > 0) configOwn(n)
+  }
+
+  // ── 最终校验：沿最终 jump 指针逐跳走，检查缺失 / 成环 / 过深 / bastion；同时得出根→… 的完整链 ──
+  const finalCache = new Map<string, FinalOk>()
+  const finalVisiting = new Set<string>()
+  const finalStack: string[] = []
+  function finalCycleRes(key: string): { ok: false; error: string } {
+    const idx = finalStack.indexOf(key)
+    const names = [...finalStack.slice(idx >= 0 ? idx : 0).map((k) => keyName.get(k) ?? k), keyName.get(key) ?? key]
+    return { ok: false, error: `ProxyJump 链成环：${names.join(' → ')}` }
+  }
+
+  function computeFinalConfig(node: ProxyJumpConfigNode): FinalRes {
+    if (node.input.skip) return { ok: false, error: node.input.skip.detail }
+    const cached = finalCache.get(node.key)
+    if (cached) return cached
+    if (finalVisiting.has(node.key)) return finalCycleRes(node.key)
+    finalVisiting.add(node.key)
+    finalStack.push(node.key)
+    try {
+      let jump: string | undefined
+      if (node.refs.length > 0) {
+        const own = configOwn(node)
+        if (!own.ok) return own
+        jump = own.jump
+      } else if (node.impliedJump) {
+        jump = node.impliedJump
+      } else {
+        const direct: FinalOk = { ok: true, hops: [], inclusive: [node.name] }
+        finalCache.set(node.key, direct)
+        return direct
+      }
+      const r = resolveFinal(jump)
+      if (!r.id) return { ok: false, error: r.error ?? `ProxyJump 目标找不到：${jump}` }
+      let inc: string[]
+      if (r.id.kind === 'existing') {
+        const t = computeFinalExisting(r.id.profile)
+        if (!t.ok) return t
+        inc = t.inclusive
+      } else {
+        const t = computeFinalConfig(r.id.node)
+        if (!t.ok) return t
+        inc = t.inclusive
+      }
+      const hops = inc
+      if (hops.length > maxHops) {
+        return { ok: false, error: `ProxyJump 链过长（超过 ${maxHops} 跳）：${hops.concat(node.name).join(' → ')}` }
+      }
+      const res: FinalOk = { ok: true, hops, inclusive: hops.concat(node.name), jump }
+      finalCache.set(node.key, res)
+      return res
+    } finally {
+      finalVisiting.delete(node.key)
+      finalStack.pop()
+    }
+  }
+
+  function computeFinalExisting(ex: SshConfigExistingProfile): FinalRes {
+    if (ex.mode === 'bastion') {
+      return { ok: false, error: `跳板机「${ex.name}」是堡垒机档案（mode=bastion）—— 只支持直连档案当跳板` }
+    }
+    const key = 'e:' + ex.name.trim().toLowerCase()
+    const cached = finalCache.get(key)
+    if (cached) return cached
+    if (finalVisiting.has(key)) return finalCycleRes(key)
+    finalVisiting.add(key)
+    finalStack.push(key)
+    try {
+      const jump = (ex.jump ?? '').trim()
+      if (!jump) {
+        const direct: FinalOk = { ok: true, hops: [], inclusive: [ex.name] }
+        finalCache.set(key, direct)
+        return direct
+      }
+      const r = resolveFinal(jump)
+      if (!r.id) {
+        if (r.error && r.error.startsWith('ProxyJump 目标找不到')) {
+          return { ok: false, error: `现有档案「${ex.name}」的 jump 指向的档案「${jump}」不存在（无法自动改现有档案的 jump）` }
+        }
+        return { ok: false, error: r.error ?? `现有档案「${ex.name}」的 jump 指向的档案「${jump}」不存在` }
+      }
+      let inc: string[]
+      if (r.id.kind === 'existing') {
+        const t = computeFinalExisting(r.id.profile)
+        if (!t.ok) return t
+        inc = t.inclusive
+      } else {
+        const t = computeFinalConfig(r.id.node)
+        if (!t.ok) return t
+        inc = t.inclusive
+      }
+      const hops = inc
+      if (hops.length > maxHops) {
+        return { ok: false, error: `ProxyJump 链过长（超过 ${maxHops} 跳）：${hops.concat(ex.name).join(' → ')}` }
+      }
+      const res: FinalOk = { ok: true, hops, inclusive: hops.concat(ex.name) }
+      finalCache.set(key, res)
+      return res
+    } finally {
+      finalVisiting.delete(key)
+      finalStack.pop()
+    }
+  }
+
+  // ── 产出 ──
+  const out = new Map<string, ProxyJumpResolveHostResult>()
+  for (const node of nodes) {
+    const raw = (node.input.proxyJump ?? '').trim()
+    const base: ProxyJumpResolveHostResult = { chain: [], notes: [], ...(raw ? { proxyJump: raw } : {}) }
+    if (node.input.skip) {
+      out.set(node.name, { ...base, skip: node.input.skip })
+      continue
+    }
+    const fin = computeFinalConfig(node)
+    if (!fin.ok) {
+      out.set(node.name, { ...base, skip: { reason: 'proxy', detail: fin.error } })
+      continue
+    }
+    const result: ProxyJumpResolveHostResult = { ...base, chain: fin.hops.slice() }
+    if (fin.hops.length > 0) {
+      result.jump = fin.hops[fin.hops.length - 1]
+      result.notes.push(`经跳板机 ${fin.hops.join(' → ')}`)
+    }
+    out.set(node.name, result)
+  }
+  return out
+}
+
 /**
  * 解析一个 ssh config 文件，产出"可导入的候选档案"。
  * 文件不存在 / 读不了 → `{ ok:false, error }`，不抛异常（调用方直接展示 error）。
@@ -442,7 +1097,15 @@ export function parseSshConfigFile(filePath: string, opts: SshConfigImportOption
   }
 
   // 2) 逐个解析最终生效值（顺序扫描、先到先得）
-  const hosts: SshConfigImportHost[] = []
+  interface ParseDraft {
+    profile: SshConfigImportProfile
+    notes: string[]
+    proxyJumpRaw: string
+    proxyJumpActive: boolean
+    proxyCommandRaw: string
+    proxyCommandActive: boolean
+  }
+  const drafts: ParseDraft[] = []
   for (const group of groups) {
     const alias = group.name
     const notes: string[] = []
@@ -554,20 +1217,68 @@ export function parseSshConfigFile(filePath: string, opts: SshConfigImportOption
       mode: 'direct'
     }
 
-    // 代理类：我们暂不支持 → 标记跳过（不导成直连，免得绕过必需跳板或连不上）
+    // 代理类：默认一律跳过；扩展导入（resolveProxyJump）时 ProxyJump 走下面的解析器，ProxyCommand 仍跳过
     const pj = (proxyJump ?? '').trim()
     const pc = (proxyCommand ?? '').trim()
-    const pjActive = !!pj && pj.toLowerCase() !== 'none'
-    const pcActive = !!pc && pc.toLowerCase() !== 'none'
-    let skip: SshConfigImportHost['skip']
-    if (pjActive || pcActive) {
-      const detail = pjActive
-        ? `ProxyJump ${pj.length > 60 ? pj.slice(0, 60) + '…' : pj}`
-        : `ProxyCommand ${pc.length > 60 ? pc.slice(0, 60) + '…' : pc}`
-      skip = { reason: 'proxy', detail: `${detail}（暂不支持，导入会变成直连；已跳过）` }
-    }
+    drafts.push({
+      profile,
+      notes,
+      proxyJumpRaw: pj,
+      proxyJumpActive: !!pj && pj.toLowerCase() !== 'none',
+      proxyCommandRaw: pc,
+      proxyCommandActive: !!pc && pc.toLowerCase() !== 'none'
+    })
+  }
 
-    hosts.push({ profile, notes, ...(skip ? { skip } : {}) })
+  const hosts: SshConfigImportHost[] = []
+  const trunc = (s: string): string => (s.length > 60 ? s.slice(0, 60) + '…' : s)
+
+  if (!opts.resolveProxyJump) {
+    // 默认行为（桌面 / CLI / 旧测试）：ProxyJump / ProxyCommand 一律标 skip，保持原样
+    for (const d of drafts) {
+      let skip: SshConfigImportHost['skip']
+      if (d.proxyJumpActive || d.proxyCommandActive) {
+        const detail = d.proxyJumpActive
+          ? `ProxyJump ${trunc(d.proxyJumpRaw)}`
+          : `ProxyCommand ${trunc(d.proxyCommandRaw)}`
+        skip = { reason: 'proxy', detail: `${detail}（暂不支持，导入会变成直连；已跳过）` }
+      }
+      hosts.push({
+        profile: d.profile,
+        notes: d.notes,
+        ...(d.proxyJumpRaw ? { proxyJump: d.proxyJumpRaw } : {}),
+        ...(skip ? { skip } : {})
+      })
+    }
+  } else {
+    // 扩展导入：ProxyJump 解析成 jump；ProxyCommand 仍跳过（不受影响）
+    const inputs: ProxyJumpResolveHostInput[] = drafts.map((d) => {
+      const baseSkip: SshConfigImportHost['skip'] = d.proxyCommandActive
+        ? { reason: 'proxy', detail: `ProxyCommand ${trunc(d.proxyCommandRaw)}（暂不支持，导入会变成直连；已跳过）` }
+        : undefined
+      return {
+        name: d.profile.name,
+        ...(d.profile.aliases ? { aliases: d.profile.aliases } : {}),
+        host: d.profile.host,
+        port: d.profile.port,
+        username: d.profile.username,
+        ...(d.proxyJumpRaw ? { proxyJump: d.proxyJumpRaw } : {}),
+        ...(baseSkip ? { skip: baseSkip } : {})
+      }
+    })
+    const resolved = resolveProxyJumpTargets(inputs, { existingProfiles: opts.existingProfiles ?? [] })
+    for (const d of drafts) {
+      const r = resolved.get(d.profile.name) ?? { chain: [], notes: [] }
+      const notes = [...d.notes, ...r.notes]
+      const skip = r.skip
+      const profile: SshConfigImportProfile = r.jump ? { ...d.profile, jump: r.jump } : d.profile
+      hosts.push({
+        profile,
+        notes,
+        ...(d.proxyJumpRaw ? { proxyJump: d.proxyJumpRaw } : {}),
+        ...(skip ? { skip } : {})
+      })
+    }
   }
 
   return { ok: true, filePath, hosts, warnings, includedFiles: state.includedFiles }

@@ -15,6 +15,62 @@ import { openProxyTunnel, resolveEffectiveProxy, redactProxyUrl } from './core/p
 import { MfaWaitCounter } from './core/mfaWait';
 import { DebugTracer, type DebugWait } from './core/connectionDebug';
 
+/**
+ * 跳板机的一跳：档案 + 本次连接用的凭据（0.4.25）。
+ * 由 sessions.ensureConnection 逐跳解析好（SecretStorage / 弹窗 / 口令），连接层不再弹窗要密码。
+ */
+export interface JumpHop {
+  profile: ConnectionProfile;
+  password: string;
+  passphrase: string;
+}
+
+/** 从一条已认证的 SSH 连接上转发到下一跳 / 目标（ssh2 forwardOut 的 Promise 包装） */
+function forwardOutVia(client: Client, host: string, port: number): Promise<ClientChannel> {
+  return new Promise<ClientChannel>((resolve, reject) => {
+    try {
+      client.forwardOut('127.0.0.1', 0, host, port, (err, stream) => {
+        if (err) reject(err);
+        else resolve(stream);
+      });
+    } catch (e) {
+      reject(e as Error);
+    }
+  });
+}
+
+/**
+ * 跳板失败时给用户看的原因（**不含** ssh2 英文原文/错误码）。
+ *
+ * 为什么不让原始错误串进 `readyReject` 的 message：
+ * 终端会把握手错误按 `isAuthFailure` / `describeConnectError` 再分类一遍 ——
+ * 「All configured authentication methods failed」会被当成**目标档案**的密码/口令错了，
+ * 于是弹「目标档案已保存的密码无效」并去重置目标凭据（实际错的是跳板）；
+ * 「ECONNREFUSED/ENOTFOUND」会被翻译成「连不上 目标地址」，把跳板名吞掉、还会自动重试 3 次。
+ * 所以跳板错误统一包成可读中文（保留跳板名），原始细节写日志（`跳板机「X」 SSH 错误: ...`）。
+ * 目标自己的错误不经过这里，原有分类/重试逻辑不变。
+ */
+function safeHopReason(err: Error, where: string): string {
+  const raw = `${(err as { code?: string }).code ?? ''} ${err.message ?? ''}`
+  const low = raw.toLowerCase()
+  if (isAuthFailure(err) || /auth|authentication|认证/.test(low)) {
+    return '认证没通过（用户名/密码/私钥/口令/动态码或认证方式不对，或服务器不允许这种方式登录；详情见日志）'
+  }
+  if (/econnrefused/.test(low)) return `连不上 ${where}（连接被拒绝：端口没开/服务没起/防火墙拦截；详情见日志）`
+  if (/enotfound|eai_again|getaddrinfo|eai_noname/.test(low)) {
+    return `解析不了 ${where} 的主机名（DNS 失败；详情见日志）`
+  }
+  if (/etimedout|timed?\s?out|timeout/.test(low)) return `连接 ${where} 超时（网络不通或服务端没响应；详情见日志）`
+  if (/econnreset|reset by peer|epipe|econnaborted|socket hang up|broken pipe/.test(low)) {
+    return `连接 ${where} 被重置/中断（详情见日志）`
+  }
+  if (/ehostunreach|enetunreach/.test(low)) return `到 ${where} 的网络不可达（详情见日志）`
+  if (/channel open failure|open failed|resource shortage/.test(low)) {
+    return `转发到 ${where} 时打不开通道（对端拒绝或 MaxSessions 限制；详情见日志）`
+  }
+  return `与 ${where} 的 SSH 通信出错（详见日志）`
+}
+
 /** MFA 倒计时：显示在状态栏 mfa 槽位（右下角），提示 TOTP 动态码剩余有效期 */
 let mfaTimer: NodeJS.Timeout | null = null;
 /** 有几个连接正在等动态码（最后一个走了才真正停，见 core/mfaWait） */
@@ -121,6 +177,17 @@ export class SharedConnection {
   /** 最近一次用户输入的动态码（只用于脱敏，绝不打印） */
   private lastMfaAnswer = ''
 
+  /** 跳板链（根跳板 → … → 紧邻目标的跳板）；无跳板 = [] */
+  private jumpHops: JumpHop[] = []
+  /** 已经建起来的跳板 ssh2 Client（重试/断开/收尾时一并摘掉、end） */
+  private jumpClients: Client[] = []
+  /** 跳板链上的隧道流（根代理 sock、各跳 forwardOut 流、目标流）—— 收尾时 destroy */
+  private jumpSocks: Array<{ destroy(): void }> = []
+  /** 跳板链「代际」：teardown/重试时递增，落后的异步回调据此放弃（防止旧链把新链搅乱） */
+  private jumpGen = 0
+  /** 目标 client 是否已经 ready（决定跳板断掉时是「握手失败」还是「连接断开」） */
+  private targetReady = false
+
   /** 这次认证问过动态码没有 —— 供错误翻译用 */
   get mfaAttempted(): boolean {
     return this.mfaAsked;
@@ -135,10 +202,11 @@ export class SharedConnection {
     return this.ready;
   }
 
-  constructor(profile: ConnectionProfile, password: string, passphrase: string) {
+  constructor(profile: ConnectionProfile, password: string, passphrase: string, jumpHops: JumpHop[] = []) {
     this.profile = profile;
     this.password = password;
     this.passphrase = passphrase;
+    this.jumpHops = jumpHops;
     this.ready = this.newReady();
     this.handshake();
   }
@@ -192,6 +260,9 @@ export class SharedConnection {
   private teardownClient(): void {
     const old = this.client;
     this.dbg?.dispose()
+    // 整条跳板链也重建（retryAuth 会重新拨号；不能留着上一轮的跳板 client）
+    this.teardownJumpChain()
+    this.targetReady = false
     if (!old) return;
     try {
       old.removeAllListeners();
@@ -201,17 +272,129 @@ export class SharedConnection {
     }
   }
 
+  /**
+   * 拆掉整条跳板链：摘监听、end 跳板 client、destroy 隧道流。
+   * 幂等；同时递增 jumpGen，让正在进行的异步拨号/forwardOut 回调自行放弃。
+   */
+  private teardownJumpChain(): void {
+    this.jumpGen += 1
+    const clients = this.jumpClients
+    this.jumpClients = []
+    for (const c of clients) {
+      try {
+        c.removeAllListeners()
+        c.end()
+      } catch (e) {
+        log(`关闭跳板连接失败（${this.profile.name}）: ${(e as Error).message}`)
+      }
+    }
+    const socks = this.jumpSocks
+    this.jumpSocks = []
+    for (const s of socks) {
+      try {
+        s.destroy()
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  /** 标记断开并通知监听者（终端收尾、删池子、状态栏…）；只触发一次 */
+  private markDisconnected(): void {
+    if (this.dead) return
+    this.dead = true
+    log(`连接已断开（${this.profile.name}）｜${this.lastDisconnectReason ?? describeDisconnect(undefined)}`)
+    const cbs = this.closeListeners.slice()
+    this.closeListeners = []
+    for (const cb of cbs) cb()
+  }
+
+  /**
+   * 目标就绪后，某一跳跳板断了：整条连接视为断开。
+   * 与目标自己断线走同一套收尾（dead + closeListeners → 终端收尾/转发清理/重连提示）。
+   */
+  private handleJumpBroken(index: number, reason: string): void {
+    if (this.dead) return
+    const hop = this.jumpHops[index]
+    const label = hop ? `跳板机「${hop.profile.name}」` : '跳板机'
+    this.lastDisconnectReason = `${label}连接断开（${reason}）`
+    this.dbg?.failActive(this.lastDisconnectReason)
+    this.dbg?.dispose()
+    log(`${label}连接断开（${reason}）—— 整条连接断开（${this.profile.name}）`)
+    this.teardownJumpChain()
+    this.markDisconnected()
+    try {
+      this.client?.end()
+    } catch (e) {
+      log(`关闭目标连接失败（${this.profile.name}）: ${(e as Error).message}`)
+    }
+  }
+
+  /**
+   * 应用一个档案的认证配置（目标 / 跳板共用）：私钥、口令、密码、系统 SSH agent、.pub 兜底。
+   * 返回 keyKind 给 authLabel 用；`fatal` 表示认证配置本身就不成立（调用方决定怎么拒）。
+   */
+  private applyAuthConfig(
+    config: ConnectConfig,
+    profile: ConnectionProfile,
+    password: string,
+    passphrase: string
+  ): { keyKind: 'none' | 'public' | 'private'; fatal?: Error } {
+    // 私钥路径分三种：空（用 agent）/ 公钥（多半是填错了）/ 真私钥
+    const keyKind = profile.authMethod === 'key' ? classifyKeyPath(profile.privateKeyPath).kind : 'none';
+    let fatal: Error | undefined
+    if (keyKind === 'private' && profile.privateKeyPath) {
+      try {
+        config.privateKey = fs.readFileSync(profile.privateKeyPath);
+        if (passphrase) {
+          config.passphrase = passphrase;
+        }
+      } catch (e) {
+        fatal = e as Error;
+      }
+    } else if (keyKind === 'public') {
+      // 填的是 .pub：ssh2 会报「privateKey value does not contain a (valid) private key」，
+      // 而用户完全看不出是"填错文件了"。这里当成"想用 agent"，并把原因写进日志。
+      log(`私钥路径指向的是公钥（${profile.privateKeyPath}）—— 改用系统 SSH agent`);
+    }
+    if (password) {
+      config.password = password;
+    }
+    // 没密码、也没私钥：试着用**系统 SSH agent**（1Password / OpenSSH / Pageant）。
+    // 私钥留在密码管理器里，由它弹一次授权 —— 1Password 那个「允许 … 使用 SSH key」就是这一步。
+    if (!password && !config.privateKey && (keyKind === 'public' || shouldTryAgent(profile))) {
+      const agent = pickAgent();
+      if (agent) {
+        config.agent = agent.path;
+        log(`用系统 SSH agent 认证：${agent.label}`);
+      } else if (keyKind === 'public') {
+        fatal = new Error(
+          `私钥路径填的是公钥（${profile.privateKeyPath}）—— 私钥文件不该填 .pub；` +
+            '如果用 1Password / OpenSSH agent，请把「私钥路径」清空，并确认 agent 已启动'
+        );
+      }
+    }
+    return { keyKind, fatal }
+  }
+
   /** 发起一次握手：新建 ssh2 Client、挂事件、连接 */
   private handshake(): void {
     const profile = this.profile;
     const password = this.password;
     const passphrase = this.passphrase;
     this.client = new Client();
+    this.targetReady = false;
     // 连接调试（-v/-vv/-vvv）：tracer 动态读当前级别 —— 卡住之后再打开设置，最多 5 秒就能看到等待心跳。
     // secrets 传进去：每行输出前把密码/口令/动态码抹成 ***（ssh2 自身不打印这些，这里是兜底）。
     const dbg = new DebugTracer({
       emit: (m) => log(m),
-      secrets: () => [this.password, this.passphrase, this.lastMfaAnswer]
+      // 跳板机的密码 / 私钥口令也一并脱敏（日志里绝不能出现它们）
+      secrets: () => [
+        this.password,
+        this.passphrase,
+        this.lastMfaAnswer,
+        ...this.jumpHops.flatMap((h) => [h.password, h.passphrase])
+      ]
     })
     this.dbg = dbg
     const hostPort = `${profile.host}:${profile.port || 22}`
@@ -265,11 +448,15 @@ export class SharedConnection {
     });
 
     this.client.on('ready', () => {
+      this.targetReady = true;
       this.connectedAtMs = Date.now();
       tcpWait?.ok()
       kexWait?.ok()
       authWait?.ok('认证成功，连接可供复用')
       log(`认证成功（${profile.name}），连接可供复用`);
+      if (this.jumpHops.length > 0) {
+        log(`跳板链全部就绪（${profile.name}）：${[...this.jumpHops.map((h) => h.profile.name), profile.name].join(' → ')}`)
+      }
       this.readyResolve?.();
     });
 
@@ -288,6 +475,8 @@ export class SharedConnection {
       dbg.info(2, `SSH 错误级别：${errLevel || '未知'}｜认证失败=${this.authFailed}`)
       log(`SSH 错误（${profile.name}）: ${err.message}｜${this.lastDisconnectReason}`);
       this.readyReject?.(err); // ready 已 resolve 时为 no-op
+      // 目标还没就绪就出错：跳板链也别留着了（关掉、解监听）
+      if (!this.targetReady) this.teardownJumpChain()
     });
 
     this.client.on('close', () => {
@@ -296,15 +485,11 @@ export class SharedConnection {
       dbg.dispose()
       // 若认证尚未完成就断连，让 ready 拒绝（否则 openShell 会一直悬挂）
       this.readyReject?.(new Error('连接被远端关闭'));
+      // 目标没了，整条跳板链也一并收掉（跳板 client / 隧道流别泄漏）
+      this.teardownJumpChain()
       // 认证失败的收尾交给重试逻辑：这里既不算「断了」，也不该弹重连提示
       if (this.authFailed) return;
-      if (!this.dead) {
-        this.dead = true;
-        log(`连接已断开（${profile.name}）｜${this.lastDisconnectReason ?? describeDisconnect(undefined)}`);
-        const cbs = this.closeListeners.slice();
-        this.closeListeners = [];
-        for (const cb of cbs) cb();
-      }
+      if (!this.dead) this.markDisconnected();
     });
 
     const config: ConnectConfig = {
@@ -315,41 +500,9 @@ export class SharedConnection {
       keepaliveInterval: 30000, // 空闲保活，防止断连
       tryKeyboard: true, // 关键：允许 keyboard-interactive（堡垒机 MFA 必需）
     };
-    // 私钥路径分三种：空（用 agent）/ 公钥（多半是填错了）/ 真私钥
-    const keyKind = profile.authMethod === 'key' ? classifyKeyPath(profile.privateKeyPath).kind : 'none';
-    if (keyKind === 'private' && profile.privateKeyPath) {
-      try {
-        config.privateKey = fs.readFileSync(profile.privateKeyPath);
-        if (passphrase) {
-          config.passphrase = passphrase;
-        }
-      } catch (e) {
-        this.readyReject?.(e as Error);
-      }
-    } else if (keyKind === 'public') {
-      // 填的是 .pub：ssh2 会报「privateKey value does not contain a (valid) private key」，
-      // 而用户完全看不出是"填错文件了"。这里当成"想用 agent"，并把原因写进日志。
-      log(`私钥路径指向的是公钥（${profile.privateKeyPath}）—— 改用系统 SSH agent`);
-    }
-    if (password) {
-      config.password = password;
-    }
-    // 没密码、也没私钥：试着用**系统 SSH agent**（1Password / OpenSSH / Pageant）。
-    // 私钥留在密码管理器里，由它弹一次授权 —— 1Password 那个「允许 … 使用 SSH key」就是这一步。
-    if (!password && !config.privateKey && (keyKind === 'public' || shouldTryAgent(profile))) {
-      const agent = pickAgent();
-      if (agent) {
-        config.agent = agent.path;
-        log(`用系统 SSH agent 认证：${agent.label}`);
-      } else if (keyKind === 'public') {
-        this.readyReject?.(
-          new Error(
-            `私钥路径填的是公钥（${profile.privateKeyPath}）—— 私钥文件不该填 .pub；` +
-              '如果用 1Password / OpenSSH agent，请把「私钥路径」清空，并确认 agent 已启动'
-          )
-        );
-      }
-    }
+    // 私钥 / 口令 / 密码 / 系统 SSH agent（目标与跳板共用同一套逻辑）
+    const auth = this.applyAuthConfig(config, profile, password, passphrase);
+    if (auth.fatal) this.readyReject?.(auth.fatal);
 
     authLabel = config.privateKey
       ? '公钥认证（私钥）'
@@ -360,6 +513,19 @@ export class SharedConnection {
     // 只在握手开始时就是 -vvv 才挂：ssh2 有 260 处 debug 回调，平时挂上等于白拼字符串。
     // （-v / -vv 是即时的：卡住时中途打开也能看到阶段行与心跳；-vvv 的协议行需重连一次。）
     if (dbg.level >= 3) config.debug = (msg: string) => dbg.ssh(msg)
+
+    // 跳板链：先在跳板上一跳跳拨号并 forwardOut，最后把目标 client 接到最后一跳转发的流上。
+    // 目标自己的 ready / error / close / MFA / 重试逻辑保持不变（它们都挂在 this.client 上）。
+    if (this.jumpHops.length > 0) {
+      const targetProxy = (profile.proxy ?? '').trim();
+      if (targetProxy) {
+        log(
+          `目标档案「${profile.name}」的 proxy 设置（${redactProxyUrl(targetProxy)}）在跳板链下忽略 —— 隧道已由根跳板/根代理建立`
+        );
+      }
+      this.startJumpChain(config, dbg);
+      return;
+    }
 
     // 代理：档案 proxy 优先（写 direct = 强制直连），其次全局 bastion.proxy；都没有 = 直连
     const resolved = resolveEffectiveProxy({
@@ -417,6 +583,293 @@ export class SharedConnection {
       tcpWait?.fail((e as Error).message)
       this.readyReject?.(e as Error);
     }
+  }
+
+  /**
+   * 经跳板链连接（0.4.25）：根跳板 → … → 紧邻目标的跳板 → 目标。
+   *
+   * 每一跳都是一个独立的 ssh2 Client，认证逻辑与目标完全一致（密码/私钥/口令/agent/
+   * keyboard-interactive/MFA 都复用 applyAuthConfig + answerPrompts + mfaPrompter）。
+   * 上一跳认证后 `forwardOut('127.0.0.1', 0, next.host, next.port || 22)` 拿一条流，
+   * 下一跳 `client.connect({ ...cfg, sock: stream })`；最后一条流交给目标 `config.sock`，
+   * 目标自己的 ready / error / close / 重试 / MFA 逻辑原样复用。
+   *
+   * 代理：只有**根跳板**走它自己的 proxy（或全局 bastion.proxy）；非根跳板与目标自己的
+   * proxy 都忽略（隧道已由根建立），并在日志里说明。
+   *
+   * 失败处理：
+   *   - 目标就绪前任意一跳失败/提前关闭 → readyReject 带跳板名的可读错误 + 全链清理；
+   *   - 目标就绪后某跳板断开 → handleJumpBroken → 整条连接按断开处理（终端收尾/重连提示）。
+   */
+  private startJumpChain(config: ConnectConfig, dbg: DebugTracer): void {
+    const profile = this.profile;
+    const hops = this.jumpHops;
+    const gen = ++this.jumpGen;
+    this.targetReady = false;
+    let prev: Client | undefined;
+
+    /** 整次跳板握手失败：清链、结束目标 client（若已开始连）、以可读错误拒掉 ready */
+    const fail = (err: Error): void => {
+      if (gen !== this.jumpGen) return;
+      this.dbg?.failActive(err.message);
+      log(`跳板链连接失败（${profile.name}）：${err.message}`);
+      this.teardownJumpChain();
+      try {
+        this.client?.end();
+      } catch {
+        /* ignore */
+      }
+      this.dead = true;
+      this.readyReject?.(err);
+    };
+
+    const step = async (i: number): Promise<void> => {
+      if (gen !== this.jumpGen || this.dead) return;
+
+      // 所有跳板都好了：从最后一跳转发到目标，把流交给目标 client
+      if (i >= hops.length) {
+        const lastHop = hops[hops.length - 1];
+        let targetSock: ClientChannel;
+        try {
+          targetSock = await forwardOutVia(prev!, profile.host, profile.port || 22);
+        } catch (e) {
+          fail(
+            new Error(
+              `经跳板机「${lastHop.profile.name}」转发到目标 ${profile.host}:${profile.port || 22} 失败：${(e as Error).message}`
+            )
+          );
+          return;
+        }
+        if (gen !== this.jumpGen || this.dead) {
+          try {
+            targetSock.destroy();
+          } catch {
+            /* ignore */
+          }
+          return;
+        }
+        this.jumpSocks.push(targetSock);
+        config.sock = targetSock;
+        dbg.info(
+          1,
+          `跳板链隧道已就绪（${hops.map((h) => h.profile.name).join(' → ')}）→ 目标 ${profile.username}@${profile.host}:${profile.port || 22}`
+        );
+        log(
+          `已通过跳板链 ${[...hops.map((h) => h.profile.name), profile.name].join(' → ')} 建立隧道 → ${profile.host}:${profile.port || 22}`
+        );
+        try {
+          this.client.connect(config);
+          this.client.setNoDelay(true);
+        } catch (e) {
+          log(`经跳板链连接目标 ${profile.host}:${profile.port || 22} 发起失败: ${(e as Error).message}`);
+          fail(
+            new Error(
+              `经跳板链连接目标 ${profile.host}:${profile.port || 22} 失败：${safeHopReason(e as Error, `${profile.host}:${profile.port || 22}`)}`
+            )
+          );
+        }
+        return;
+      }
+
+      const hop = hops[i];
+      const hp = hop.profile;
+      const hpPort = hp.port || 22;
+      const hopLabel = `跳板机「${hp.name}」`;
+      const isRoot = i === 0;
+      dbg.log(1, `▶ 跳板 ${i + 1}/${hops.length}：${hp.username}@${hp.host}:${hpPort}（档案 ${hp.name}）`);
+
+      // 非根跳板：经上一跳 forwardOut 一条流，作为这一跳的 sock
+      let hopSock: ClientChannel | undefined;
+      if (!isRoot) {
+        try {
+          hopSock = await forwardOutVia(prev!, hp.host, hpPort);
+        } catch (e) {
+          log(`${hopLabel}经上一跳转发失败: ${(e as Error).message}`);
+          fail(
+            new Error(
+              `${hopLabel}连接失败：上一跳转发到 ${hp.host}:${hpPort} 失败：${safeHopReason(e as Error, `${hp.host}:${hpPort}`)}`
+            )
+          );
+          return;
+        }
+        if (gen !== this.jumpGen || this.dead) {
+          try {
+            hopSock.destroy();
+          } catch {
+            /* ignore */
+          }
+          return;
+        }
+        this.jumpSocks.push(hopSock);
+      }
+
+      const hopClient = new Client();
+      this.jumpClients.push(hopClient);
+      const hopWait = dbg.wait(1, `${hopLabel} SSH 握手/认证`, {
+        detail: `${hp.username}@${hp.host}:${hpPort}`,
+        timeoutMs: 90000
+      });
+
+      let readyResolve: (() => void) | undefined;
+      let readyReject: ((e: Error) => void) | undefined;
+      const hopReady = new Promise<void>((res, rej) => {
+        readyResolve = res;
+        readyReject = rej;
+      });
+      hopReady.catch(() => {
+        /* 没人等 ready 时（已 ready 后又断开）别变成 unhandledRejection */
+      });
+      let hopIsReady = false;
+      let hopFailed = false;
+
+      const hopFailure = (msg: string): void => {
+        if (gen !== this.jumpGen) return;
+        if (hopFailed) return;
+        hopFailed = true;
+        hopWait.fail(msg);
+        if (hopIsReady) {
+          // 已经连上过：目标还没就绪 → 整次握手失败；目标已就绪 → 由 handleJumpBroken 走断线流程
+          if (!this.targetReady) fail(new Error(`${hopLabel}连接失败：${msg}`));
+          return;
+        }
+        const err = new Error(`${hopLabel}连接失败：${msg}`);
+        readyReject?.(err);
+        fail(err);
+      };
+
+      // 每跳复用同一套 MFA / keyboard-interactive 应答（answerPrompts + mfaPrompter）
+      hopClient.on('keyboard-interactive', (name, instructions, lang, prompts, finish) => {
+        log(`keyboard-interactive 挑战（${hopLabel}：${prompts.map((p) => p.prompt).join(' | ')}）`);
+        dbg.info(1, `${hopLabel}要求 keyboard-interactive（${prompts.length} 个提示）`);
+        void this.answerPrompts(prompts, hop.password)
+          .then((answers) => {
+            finish(answers);
+          })
+          .catch((e) => {
+            stopMfaCountdown();
+            log(`${hopLabel} MFA 应答失败: ${(e as Error).message}`);
+            dbg.info(1, `${hopLabel} MFA 应答失败：${(e as Error).message}`);
+            finish([]);
+          });
+      });
+
+      hopClient.on('ready', () => {
+        if (gen !== this.jumpGen || this.dead) {
+          try {
+            hopClient.end();
+          } catch {
+            /* ignore */
+          }
+          return;
+        }
+        hopIsReady = true;
+        hopWait.ok('跳板认证成功');
+        log(`跳板机认证成功（${hp.name}），继续建立隧道`);
+        readyResolve?.();
+      });
+
+      hopClient.on('error', (err) => {
+        if (gen !== this.jumpGen) return;
+        const why = describeDisconnect(err);
+        log(`${hopLabel} SSH 错误: ${err.message}｜${why}`);
+        dbg.info(2, `${hopLabel} SSH 错误：${err.message}｜${why}`);
+        // 给用户/终端的原因用安全中文（见 safeHopReason 说明）；原始 SSH 错误只进日志
+        hopFailure(safeHopReason(err, `${hp.host}:${hpPort}`));
+        // 目标已就绪后的跳板错误：直接按整条连接断开来处理
+        if (hopIsReady && this.targetReady && !this.dead) this.handleJumpBroken(i, `SSH 错误：${err.message}`);
+      });
+
+      hopClient.on('close', () => {
+        if (gen !== this.jumpGen) return;
+        if (hopIsReady && this.targetReady && !this.dead) {
+          this.handleJumpBroken(i, '连接被关闭');
+          return;
+        }
+        hopFailure('连接被提前关闭（可能网络不通、认证没过或跳板主动断开；详情见日志）');
+      });
+
+      const hopCfg: ConnectConfig = {
+        host: hp.host,
+        port: hpPort,
+        username: hp.username,
+        readyTimeout: 60000, // 与目标一致：留足 MFA 输入时间
+        keepaliveInterval: 30000,
+        tryKeyboard: true
+      };
+      if (hopSock) hopCfg.sock = hopSock;
+      const auth = this.applyAuthConfig(hopCfg, hp, hop.password, hop.passphrase);
+      if (auth.fatal) {
+        log(`${hopLabel} 认证配置有误: ${auth.fatal.message}`);
+        hopFailure('认证配置有误（私钥/口令/agent 设置不对；详情见日志）');
+        return;
+      }
+
+      if (isRoot) {
+        // 根跳板：走它自己的 proxy 或全局 bastion.proxy（与目标直连时同一套解析）
+        const resolved = resolveEffectiveProxy({
+          profileProxy: hp.proxy,
+          globalProxy: vscode.workspace.getConfiguration('bastion').get<string>('proxy', '') ?? ''
+        });
+        if (resolved.mode === 'invalid') {
+          hopFailure(`代理地址不合法：${redactProxyUrl(resolved.raw)}`);
+          return;
+        }
+        if (resolved.mode === 'proxy') {
+          const proxyCfg = resolved.config;
+          log(`经代理 ${proxyCfg.display} 连接根跳板 ${hp.host}:${hpPort}（来源：${resolved.source}；档案 ${hp.name}）`);
+          const proxyWait = dbg.wait(1, `${hopLabel} 经代理建立隧道`, {
+            detail: `${proxyCfg.display} → ${hp.host}:${hpPort}；连代理与握手各 15s 上限`,
+            timeoutMs: 30000
+          });
+          try {
+            const sock = await openProxyTunnel(proxyCfg, hp.host, hpPort);
+            proxyWait.ok();
+            if (gen !== this.jumpGen || this.dead) {
+              try {
+                sock.destroy();
+              } catch {
+                /* ignore */
+              }
+              return;
+            }
+            this.jumpSocks.push(sock);
+            hopCfg.sock = sock;
+          } catch (e) {
+            proxyWait.fail((e as Error).message, { timedOut: /超时/.test((e as Error).message) });
+            log(`${hopLabel} 经代理 ${proxyCfg.display} 连接失败: ${(e as Error).message}`);
+            hopFailure(`经代理 ${proxyCfg.display} 连接失败（详情见日志）`);
+            return;
+          }
+        }
+      } else {
+        // 非根跳板：它的 proxy 不再生效（流已经由上一跳的 forwardOut 供好了）
+        const rawProxy = (hp.proxy ?? '').trim();
+        if (rawProxy) {
+          log(
+            `跳板机「${hp.name}」不是根跳板，忽略它的 proxy 设置（${redactProxyUrl(rawProxy)}）—— 隧道已由根跳板/根代理建立`
+          );
+        }
+      }
+
+      try {
+        hopClient.connect(hopCfg);
+        hopClient.setNoDelay(true);
+      } catch (e) {
+        log(`${hopLabel} 发起连接失败: ${(e as Error).message}`);
+        hopFailure(`发起连接失败：${safeHopReason(e as Error, `${hp.host}:${hpPort}`)}`);
+        return;
+      }
+      try {
+        await hopReady;
+      } catch {
+        return; // hopFailure 已经走过 fail()
+      }
+      if (gen !== this.jumpGen || this.dead) return;
+      prev = hopClient;
+      void step(i + 1);
+    };
+
+    void step(0);
   }
 
   get isAlive(): boolean {
@@ -567,6 +1020,8 @@ export class SharedConnection {
   }
 
   end(): void {
+    // 跳板链不论目标是否已标记 dead，都要收干净（幂等）
+    this.teardownJumpChain();
     if (this.dead) return;
     this.dead = true;
     try {
@@ -586,12 +1041,17 @@ export class ConnectionManager {
     return c && c.isAlive ? c : undefined;
   }
 
-  getOrCreate(profile: ConnectionProfile, password: string, passphrase: string): SharedConnection {
+  getOrCreate(
+    profile: ConnectionProfile,
+    password: string,
+    passphrase: string,
+    jumpHops: JumpHop[] = []
+  ): SharedConnection {
     const existing = this.get(profile);
     if (existing) {
       return existing;
     }
-    const conn = new SharedConnection(profile, password, passphrase);
+    const conn = new SharedConnection(profile, password, passphrase, jumpHops);
     this.connections.set(profile.name, conn);
     conn.onClose(() => {
       if (this.connections.get(profile.name) === conn) {

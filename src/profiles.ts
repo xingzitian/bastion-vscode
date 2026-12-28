@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { readJsonFile, writeJsonFile, migrateJsonExtension } from './core/config';
 import { planSecretMigration } from './core/profileSecretMigration';
+import { remapJumpAfterRename } from './core/jumpChain';
 import { recordEntry, dropEntry } from './core/credentialIndex';
 import { log } from './log';
 
@@ -15,6 +16,12 @@ export interface ConnectionProfile {
   privateKeyPath?: string
   /** 这个档案走的本地代理（socks5://127.0.0.1:7890 / http://...）；空 = 跟随全局 bastion.proxy（没设全局就直连）；写 "direct" = 强制直连、无视全局 */
   proxy?: string;
+  /**
+   * 跳板机（0.4.25+）：填另一个「直连档案」的 name（或别名）；连这个档案时先 SSH 到跳板机、再从跳板机
+   * 转发到目标 host:port（SSH ProxyJump 语义）。跳板档案自己也可以有 jump → 形成多跳链；禁止成环。
+   * 仅 VS Code 扩展支持（桌面/CLI 暂不支持；字段会原样保留在共享文件里）。
+   */
+  jump?: string;
 
   /**
    * 别名：这台机器在别处的叫法。
@@ -50,6 +57,8 @@ export const PROFILES_HEADER = [
   '//   authMethod     认证方式：password=密码 / key=私钥',
   '//   privateKeyPath 私钥文件路径（仅 authMethod=key 时需要，可省略）',
     '//   proxy         本档案走的本地代理（socks5://127.0.0.1:7890 / http://...）；不写就用全局设置或直连',
+  '//   jump          跳板机（可选）：填另一个「直连档案」的 name（或别名）；先 SSH 到它，再由它转发到本档案的 host:port',
+  '//                 （SSH ProxyJump 语义；跳板档案自己也可以有 jump → 多跳链；禁止成环；桌面/CLI 暂不支持）',
   '//   aliases        别名数组（可选）：这台机器的其它叫法，部署任务/AI 里写哪个都认得',
   '//   mode           连接模式：direct=直接 SSH（普通服务器，直接进 shell）；bastion=堡垒机（登录后过菜单选机）',
   '// ------------------------------------------------------------',
@@ -81,6 +90,8 @@ function normalizeProfile(p: ConnectionProfile): ConnectionProfile {
     authMethod: p.authMethod === 'key' ? 'key' : 'password',
     // 别名只留非空字符串（手写文件时很容易留空串/写错类型）
     aliases: Array.isArray(p.aliases) ? p.aliases.map((a) => String(a).trim()).filter(Boolean) : undefined,
+    // 跳板机：只留非空字符串（手写文件留空串/写错类型都当没写 → 直连）
+    jump: typeof p.jump === 'string' && p.jump.trim() ? p.jump.trim() : undefined,
     mode: p.mode === 'direct' ? 'direct' : 'bastion',
     vendor: typeof p.vendor === 'string' && p.vendor.trim() ? p.vendor.trim() : undefined,
     userChoice: typeof p.userChoice === 'string' && p.userChoice.trim() ? p.userChoice.trim() : undefined,
@@ -111,7 +122,27 @@ export function saveProfiles(ctx: vscode.ExtensionContext, profiles: ConnectionP
   // ⚠️ 必须先把**磁盘上的旧列表**读出来再写：改名/删除的密码对账全靠这个 before。
   // （曾经写成拿新列表当 before —— 那样永远比不出改名，等于没做对账，2026-11-27 自查发现）
   const before = readJsonFile<ConnectionProfile[]>(PROFILES_FILE, [], isValidProfiles).map(normalizeProfile)
-  const after = profiles.map(normalizeProfile)
+  let after = profiles.map(normalizeProfile)
+  // 改名对账（0.4.25）：如果这次保存把某档案改了名（identity 不变、name 变），
+  // 其它档案里指向旧 name（或旧 alias 且解析到旧档案）的 jump 跟着改到新 name。
+  // 拿不准（既有跳过又有改名）时 planSecretMigration 不会列进 renames → jump 原样保留，至少不丢字段。
+  try {
+    const renamePlan = planSecretMigration(before, after)
+    if (renamePlan.renames.length > 0) {
+      const fixed = remapJumpAfterRename(before, after, renamePlan.renames)
+      const changed = fixed.filter((p, i) => p.jump !== after[i].jump)
+      after = fixed
+      if (changed.length > 0) {
+        log(
+          `档案改名：已同步 ${changed.length} 个档案的跳板机引用（${changed
+            .map((p) => `${p.name}: jump → ${p.jump}`)
+            .join('、')}）`
+        )
+      }
+    }
+  } catch (e) {
+    log(`跳板机引用改名对账失败（不影响保存）：${(e as Error).message}`)
+  }
   writeJsonFile(PROFILES_FILE, after, PROFILES_HEADER)
   void syncSecretsAfterSave(ctx, before, after)
 }

@@ -1,3 +1,54 @@
+## 0.4.25
+
+### 新增：跳板机（经现有直连档案中转连内网）+ `~/.ssh/config` 的 `ProxyJump` 导入 —— 仅 VS Code 扩展
+
+按 2026-12-28 用户决定：云同步**本轮不做**；跳板机选 A（`jump` 引用**现有 direct 档案**、可链式多跳、同时支持 `ProxyJump` 导入）；**先只做扩展**，桌面 `0.9.9` 与 CLI 本轮不动。
+
+**数据模型（共享 `profiles.jsonc`，复用现有档案）**
+
+- 档案新增 `jump?: string`（`src/profiles.ts`：interface / `PROFILES_HEADER` 字段说明 / `normalizeProfile` trim 后空=直连）——填另一个**直连档案**的 `name` 或 `alias`；不新建「跳板机」实体，跳板机就是一条普通 direct 档案（可复用现有档案）。
+- `src/core/jumpChain.ts`（新，纯 Node，无 vscode）：`resolveJumpChain(target, profiles)` → `hops`（根跳板→…→紧邻目标，不含目标）或可读 `error`；`MAX_JUMP_HOPS=8`；name 精确优先→aliases 忽略大小写（别名多命中报歧义）；缺失 / 自引用 / 成环（`跳板链成环：A → B → A`）/ 超深 / **跳板是 `mode:bastion` 档案**（`只支持直连档案当跳板`）都报错；目标 direct/bastion 均可；`jump` 空/空白=直连；还导出 `findJumpProfile`、`remapJumpAfterRename`（改名对账）。
+- **其它入口**：新建档案向导在认证方式/私钥之后加「跳板机（可选）」（`不使用跳板机` + direct 且非自己的档案；Esc = 不使用，不取消整个向导）；新命令 `bastion.setProfileJump`（命令面板 + 档案右键「设置这个档案的跳板机…」；候选标出会成环/链坏的不可选 + 原因；已设的别名/坏引用给「当前设置」行；落盘前再校验一次）；`deleteProfile` 若其它档案把它当跳板 → 确认文案提示「有 N 个档案把它当跳板（…）—— 删除后这些档案会连不上（请先改它们的 jump）」（不自动清别人 jump）；`saveProfiles` 识别改名（`planSecretMigration.renames`）时把其它档案的 `jump`（旧 name 或解析到旧档案的旧 alias）改到新 name（歧义/手改 JSON 不触发 → 文档写明）。
+
+**连接（`src/connection.ts` + `src/sessions.ts`）**
+
+- `SharedConnection(profile, password, passphrase, jumpHops)` / `ConnectionManager.getOrCreate(..., jumpHops)`（`JumpHop { profile, password, passphrase }`；旧调用不传 → 无跳板路径行为不变）。
+- 逐跳建立：根跳板→…→紧邻跳板→目标；每跳一个 ssh2 `Client`；上一跳 `forwardOut('127.0.0.1', 0, next.host, next.port||22)` 拿流 → 下一跳 `config.sock = stream`；最后一条 `forwardOut` 给目标，**目标 client 仍是 `this.client`**（`rawClient`/`openShell`/`execReadOnly`/转发/终端全部不变）。
+- **认证**：每跳用自己档案的认证（密码 / 私钥 / 系统 agent / `.pub` 走 agent）；抽出 `applyAuthConfig` 目标/跳板共用；`keyboard-interactive`/MFA 复用现有 `answerPrompts` + `mfaPrompter`（跳板与目标共用终端内 MFA 输入）；目标自己的认证失败/重试/重置口令逻辑不变。
+- **代理**：根跳板走它自己的 `proxy`（或全局 `bastion.proxy`，`direct` 强制直连），复用 `resolveEffectiveProxy` + `openProxyTunnel`；非根跳板与目标的 `proxy` 在跳板链下忽略（日志说明）。
+- **凭据**：`ensureConnection` 先解析链（链错误 → `showErrorMessage` + 返回 undefined，在弹任何凭据框之前），再按根→紧邻逐跳取凭据：密码 `getPassword`+弹窗+保存选项、密钥 `getPassphrase`（`undefined` 才问；`''`=已存空口令）+保存选项；提示写 `跳板机「name」的密码（user@host）` / `跳板机「name」的私钥口令（无则直接回车）`；主档案弹窗顺序/文案逐字保持不变（抽 `resolvePasswordFor`/`resolvePassphraseFor`）。
+- **错误包装（重要）**：跳板失败给终端的错误是安全中文、保留跳板名（如 `跳板机「pw-hop」连接失败：认证没通过（…详情见日志）`、`跳板机「hop-refused」连接失败：连不上 127.0.0.1:1（连接被拒绝…）`），原始 ssh2 错误只进日志 —— 否则终端的 `isAuthFailure`/`describeConnectError` 会把跳板失败误判成**目标档案**密码/口令错（弹「目标私钥口令无效」并重置目标凭据）或自动重试 3 次；副作用：**跳板 MFA 失败不会自动重试**（重连即可）；目标自己的失败分类/重试不变。
+- **生命周期**：目标 close/`end()`/`teardownClient()` 一并清跳板 client/流；跳板在目标就绪前失败 → 清理 + `readyReject` + `dead`（不入池）；目标就绪后跳板断开 → 走 `markDisconnected`（终端收尾/摘池/重连提示）；`retryAuth()` 重建整条链；`updatePassword/updatePassphrase` 仍只改目标凭据；`jumpGen` 代际防旧异步回调串链；调试 tracer 日志 `▶ 跳板 i/n：user@host:port（档案 X）`、`已通过跳板链 wsl-jump → jump2 → multi 建立隧道 → bs-intranet:2222`；`secrets()` 脱敏列表把跳板密码/口令也加进去。
+- **覆盖范围**：终端会话（含多会话复用/一次认证）、部署任务（`deployRun` 所有连接点均走 `ensureConnection`）、AI `bastion_connect`/`bastion_exec` 等、文件上传下载、监控、只读/广播、凭据面板等——grep 确认扩展内无绕过 `ensureConnection` 的直连路径（`new Client(` 只在 `connection.ts`）。
+
+**`~/.ssh/config` 的 `ProxyJump` 导入（`core/sshConfig.ts` + `sshConfigImport.ts`）**
+
+- 默认行为**不变**：`parseSshConfigFile(file)` 不传新选项时 `ProxyJump`/`ProxyCommand` 仍 `skip(reason:'proxy')`；桌面 `/api/ssh-config/candidates`、`miscRoutes.test.ts` 行为不变（桌面/CLI 本轮不接跳板）。
+- 扩展传入 `{ resolveProxyJump: true, existingProfiles: getProfiles(ctx) }`：
+  - 新纯函数/导出：`parseProxyJumpRefs`、`resolveProxyJumpTargets`、`MAX_PROXY_JUMP_HOPS=8`、`SshConfigExistingProfile`、`SshConfigImportProfile.jump?`、`SshConfigImportHost.proxyJump?`；`SshConfigImportOptions` 增 `resolveProxyJump?`/`existingProfiles?`。
+  - 解析：`none`/空=无跳板；逗号多跳 `A,B` → 目标 `jump=B`、`B.jump=A`（链上 hop 自身有 ProxyJump 时递归并把前缀并入全链）；`[user@]host[:port]`；目标解析顺序：① 本 config Host 候选（名/别名/HostName 匹配，账号/端口若给须一致；多候选歧义跳过）② 现有档案（name→aliases→host+user/port；不改现有档案；多跳中间跳为现有档案时要求其现有 `jump` 链覆盖前置跳，否则跳过并说明「无法自动改现有档案的跳板链」）③ 找不到 → 目标 `skip('proxy')`，detail `ProxyJump 目标找不到：X`（不合成 config 里没出现、现有档案也没有的 host）；`ProxyCommand` 仍跳过（同主机两者都有时按 ProxyCommand 跳过）；环/超深/链冲突都跳过并写明。
+  - 候选带 `jump` + notes `经跳板机 A → B`；作为跳板的 Host 块本身仍是普通 direct 候选（可单独导入）。
+  - 导入 UI/计划（`planJumpImport` / `validateImportedJumpChains` 可单测）：勾选带 `jump` 的目标时**自动连带导入**同 config 里未勾的跳板候选（结果/日志 `已连带导入跳板机 X`；连带候选与现有同名时进「覆盖/跳过」弹窗：跳过 → 依赖它的目标不进本次导入并 warning；覆盖 → 连跳板一并覆盖并 warning）；跳板是现有档案则无依赖；覆盖同名时 `jump` 以新 config 为准（新 config 没写 ProxyJump 会清掉旧 `jump`）；写盘前按最终档案再校验一遍跳板链（不合格本次导入项剔除、覆盖项恢复原档案、循环剔除直到稳定），全部剔除/无变化不 save/refresh；`sshConfigImport` 汇总/日志加跳板明细；`ProxyJump 未解析或 ProxyCommand，已跳过…` 文案更新。
+
+**测试**：`npm test`：**1170 项 / 1167 通过 / 0 失败 / 3 跳过**（0.4.24 为 1121/1118/0/3；新增 49 条：`jumpChain.test.ts` 20、`sshConfigImportPlan.test.ts` 11、`sshConfig.test.ts`/`sshConfigImport.test.ts` 扩充 ProxyJump 解析/导入计划，1 条旧文案断言按新文案调整）。Windows 与 WSL Debian（Node 22/26）各跑一次均绿；`check:core`（61 文件 0 vscode）/`check:load`（119 模块）/`require`（653 处）/`assets`（3）/`cycles`（232 模块 0 新环，已知遗留 5）/`check:unused` 全过。
+
+**真机 e2e（本地 WSL sshd 测试台 `127.0.0.1:2222` / `bastiontest` / key-only；WSL `/etc/hosts` 加 `127.0.0.1 bs-intranet`——Windows 解析不到）**：
+- `C:/Temp/jump-e2e.cjs`（扩展 runtime + vscode 桩 + 临时 HOME/共享目录）：**90/90 通过**（Lead 独立复跑同样 90/90）——
+  直连 `bs-intranet` 失败（ENOTFOUND）/对照直连 `wsl-jump` 正常；单跳 `intranet(jump=wsl-jump)` → 真终端 `echo JUMP-OK-42`、`execReadOnly`、`jumpClients=1`；多跳 `multi(jump=jump2)→jump2(jump=wsl-jump)→bs-intranet` → `MULTI-42`、`jumpClients=2`（3 个 SSH 连接）、非根跳与目标的 `proxy` 被忽略且有日志；alias 跳板成功；缺失/环/bastion 跳板报错文案；跳板密码认证失败：错误带跳板名、无明文泄露、`dbg.secrets()` 含跳板密码、清理/dead/不入池、终端不误弹「目标私钥口令无效」/不自动重试；密码跳板弹窗/保存/落钥匙串（stub）；主档案密码弹窗文案回归；`retryAuth` 多跳整链重建并可执行；目标就绪后跳板断 → onClose/摘池/重连提示；`end()` 清理；`setProfileJump` 设置/成环拦截；`deleteProfile` 依赖提示；向导选跳板/Esc；`saveProfiles` 改名对账（旧 name/旧 alias/多跳）；根跳板 `proxy`（本地 SOCKS5）与全局 `bastion.proxy` 真机验证。
+- 部署经跳板（Lead 追加，`C:/Temp/deploy-e2e-jump.cjs`）：**66/66**（原部署 e2e 64 项全过 + 经跳板任务 `intranet-jump` 跑 `echo JUMP-DEPLOY-OK`/`pwd` 成功、报告主机 `bs-intranet`、`1/1 台成功`）；原 `deploy-e2e-local.cjs` 独立跑 64/64。
+- 测试台备注：WSL 重启后 `bs-intranet` 与 2222 sshd 会丢；已 enable `bastiontest-sshd.service` 并在 `/etc/wsl.conf` 设 `[network] generateHosts=false`（测试台环境，不在仓库）；恢复命令：`wsl -u root -d Debian -- /usr/sbin/sshd -f /etc/ssh/bastiontest-sshd_config`、`echo "127.0.0.1 bs-intranet" >> /etc/hosts`。
+
+**边界 / 未验证（如实）**：
+- 仅 VS Code 扩展：桌面 0.9.9 / CLI 暂不支持 `jump`（会忽略并直连目标；共享文件的 `jump` 字段原样保留、桌面编辑不会抹掉）；桌面/CLI 的跳板支持后续版本对齐。
+- 跳板机只支持 `mode:"direct"` 档案；堡垒机当跳板未做。
+- 测试台 key-only：**真实密码跳板登录成功、加密私钥口令跳板、系统 agent 跳板、跳板 MFA 成功**未真机验证（密码失败/弹窗/保存、MFA 代码复用路径已用单测/stub 覆盖；密码跳板成功路径 = 同 `applyAuthConfig` 的 `config.password`）。
+- 跳板 MFA 失败不自动重试（重连即可）；目标 MFA/认证失败逻辑不变。
+- 扩展未新增每跳主机指纹校验（保持现状；known_hosts 只在 CLI/桌面）。
+- 已建连接复用：`ensureConnection` 命中池子时不重新校验改过的 `jump`/`proxy`（与现有 proxy 行为一致；断开/重连生效）。
+- 改名对账只在 `saveProfiles` 识别 old→new 时生效；直接手改 `profiles.jsonc` 改档案名需同时改 `jump`；歧义旧引用不会自动改（连接报缺失）；删跳板不自动清别人 `jump`（有提示）。
+- AI `bastion_connect`/`bastion_exec` 未单独跑真机 e2e（与终端/部署共用 `ensureConnection` + `openTerminal`/`openShell`/`execReadOnly`，这两条路径已真机验证）；AI 经跳板如有独立路径问题后续单测补。
+- 版本：`package.json` 0.4.25、`VERSION = '0.4.25-cli'`；桌面仓库不动（0.9.9）。
+
 ## 0.4.24
 
 ### 移除：rsync 目录同步（彻底砍掉，两边都不再提供）—— 配套桌面 0.9.9

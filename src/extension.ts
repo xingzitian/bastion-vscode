@@ -55,7 +55,7 @@ import {
   updateKeepTerminalSlot,
   updateForwardSlot
 } from './slots'
-import { connect, connectProfile, addProfile, deleteProfile, setProfileProxy, reconnect, pickSession, toggleReadOnly } from './sessions'
+import { connect, connectProfile, addProfile, deleteProfile, setProfileProxy, setProfileJump, reconnect, pickSession, toggleReadOnly } from './sessions'
 import { forceStopMfaCountdown } from './connection'
 import {
   addDeployTask,
@@ -219,6 +219,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('bastion.connectProfile', connectProfile),
     vscode.commands.registerCommand('bastion.deleteProfile', deleteProfile),
     vscode.commands.registerCommand('bastion.setProfileProxy', setProfileProxy),
+    vscode.commands.registerCommand('bastion.setProfileJump', setProfileJump),
     vscode.commands.registerCommand('bastion.claimAiEndpoint', claimAiEndpoint),
     vscode.commands.registerCommand('bastion.refreshProfiles', () => profilesProvider.refresh()),
     vscode.commands.registerCommand('bastion.uploadToSession', uploadToSession),

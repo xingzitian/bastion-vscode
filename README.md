@@ -34,7 +34,7 @@
 
 站在 VS Code 的肩膀上的堡垒机终端：**一次 MFA 认证 + 连接复用**，之后多开会话、批量部署、文件上传都免二次认证。
 
-> **近期要点（0.4.13–0.4.24）**：**移除 rsync 目录同步**（0.4.24：代码 / 命令 `bastion.rsyncSyncToSession` / 设置 `bastion.rsyncEnabled`·`rsyncPath` / 测试 / 文档 / `tools/rsync-e2e` 全部删除；目录与大文件改走打包 `tar`/`zip` 后 `rz`/SFTP、或部署任务上传）；**桌面版 0.9.8 全量对齐**（同一份 core/CLI + 桌面部署页/报告/代理/agent/导入/历史/只读/监控；桌面与扩展**共用部署任务 + 报告 + 传输历史**）；**部署任务多阶段 / 跨档案 / 调用另一个任务**（一个任务先在 A 机器档案上做、成功后再去 B 机器档案上做；阶段失败默认拦后续；同主机会话跨阶段复用；见「多阶段 / 跨档案 / 调用另一个任务」）；**连接调试 `-v / -vv / -vvv`**（卡住时看阶段时间线 / 等待心跳 / ssh2 协议级日志，见「连接卡住了？」）；经**本地代理**连接（SOCKS5 / HTTP，按档案配置、`direct` 强制直连）；从 **`~/.ssh/config` 导入**档案（只读单向、预览多选）；**底栏性能监控**（直连 Linux：CPU 文本折线 / 内存 / 网络速率，看文件时自动隐藏）；**多窗口 AI 端点主导与切换**（底栏看得见、点一下切、主导窗口关掉自动接管）；**SFTP 传输也进传输历史**（含 `bastion_write` 等 AI 工具与直连人工上传/下载）。
+> **近期要点（0.4.13–0.4.25）**：**跳板机（0.4.25，仅扩展）**——档案加 `jump` 引用**现有 direct 档案**，先 SSH 到跳板机再由它转发到内网目标（SSH ProxyJump 语义），支持链式多跳（`A → jump:B → jump:C`）；`~/.ssh/config` 的 `ProxyJump` 导入也会自动接成跳板关系（多跳 `A,B` 映射成链）；终端/部署/AI/传输等凡经 `ensureConnection` 的路径都自动生效（桌面/CLI 暂未支持，见「跳板机」）；**移除 rsync 目录同步**（0.4.24：代码 / 命令 `bastion.rsyncSyncToSession` / 设置 `bastion.rsyncEnabled`·`rsyncPath` / 测试 / 文档 / `tools/rsync-e2e` 全部删除；目录与大文件改走打包 `tar`/`zip` 后 `rz`/SFTP、或部署任务上传）；**桌面版 0.9.8/0.9.9 全量对齐**（同一份 core/CLI + 桌面部署页/报告/代理/agent/导入/历史/只读/监控；桌面与扩展**共用部署任务 + 报告 + 传输历史**）；**部署任务多阶段 / 跨档案 / 调用另一个任务**（一个任务先在 A 机器档案上做、成功后再去 B 机器档案上做；阶段失败默认拦后续；同主机会话跨阶段复用；见「多阶段 / 跨档案 / 调用另一个任务」）；**连接调试 `-v / -vv / -vvv`**（卡住时看阶段时间线 / 等待心跳 / ssh2 协议级日志，见「连接卡住了？」）；经**本地代理**连接（SOCKS5 / HTTP，按档案配置、`direct` 强制直连）；从 **`~/.ssh/config` 导入**档案（只读单向、预览多选）；**底栏性能监控**（直连 Linux：CPU 文本折线 / 内存 / 网络速率，看文件时自动隐藏）；**多窗口 AI 端点主导与切换**（底栏看得见、点一下切、主导窗口关掉自动接管）；**SFTP 传输也进传输历史**（含 `bastion_write` 等 AI 工具与直连人工上传/下载）。
 > 更早的 **0.4.0 要点**：**凭据管理**与「**查看密码前先验本人**」（Windows Hello → 系统密码对话框 → 本地 PIN；macOS Touch ID / 登录密码）；删除 Copilot 直连的语言模型工具（改走 MCP，现 15 个工具）。详见 [CHANGELOG](CHANGELOG.md)。
 
 
@@ -94,7 +94,7 @@ bastionshell run xzt --exec "systemctl status nginx"
 - **MFA 在终端内输入**：请求 MFA 时在终端里直接敲动态码（带倒计时），不弹窗。
 - **rz/sz 文件传输**：ZMODEM（zmodem.js）上传/下载，适配 lrzsz。**实时进度条**（速率 + 剩余时间），覆盖方式可配置，传完自动记进「传输历史」。直连档案默认走 **SFTP**（不占终端、可续传）；`bastion_write` / `bastion_push` 等 AI 传输与人工 SFTP 传输入口也都会进「传输历史」。
 - **本地代理**：直连国外机器慢时，让 SSH 的 TCP 先走本地 SOCKS5 / HTTP 代理（按档案配置、`direct` 强制直连；见「经本地代理连接」）。
-- **从 `~/.ssh/config` 导入档案**：只读单向、预览多选、同名默认跳过；`ProxyJump` / `ProxyCommand` 主机跳过并列出（见「从 `~/.ssh/config` 导入档案」）。
+- **从 `~/.ssh/config` 导入档案**：只读单向、预览多选、同名默认跳过；`ProxyJump` 会解析成跳板关系（跳板是 config 里的 Host 或已有 direct 档案；多跳 `A,B` 映射成链，必要时自动连带导入跳板机）；`ProxyCommand` 仍跳过并列出（见「从 `~/.ssh/config` 导入档案」）。
 - **底栏性能监控**：直连 Linux 的 CPU 折线（文本方块字符）、内存、网络速率；悬停/点击看每核 / 负载 / 磁盘；看文件时自动隐藏（见「性能监控（底栏）」）。
 - **部署任务**：文件式任务（JSON），批量连接目标机器 → 前置命令 → 上传 → 脚本。带**逐台进度**和**结果报告**。**多阶段 / 跨档案 / 调用另一个任务**（0.4.22+）：一个任务可先在 A 机器（档案 A）上做、成功后再去 B 机器（档案 B）上做；阶段失败默认拦后续；同一主机会话跨阶段复用。见「多阶段 / 跨档案 / 调用另一个任务」。
 - **快捷命令**、**端口转发**、**批量连接**。
@@ -627,6 +627,43 @@ See "systemctl status myapp.service" and "journalctl -xe" for details.
 
 > 以前直连也走堡垒机菜单那套，于是白等一个永远不出现的选机菜单、还把档案里的 host 当成目标机 IP 打进已经进去的 shell；更糟的是 `hosts` 为空时整个任务**静默什么都不做**（报告显示 0/0）。现在 `hosts` 为空会直接报错说明原因。
 
+## 跳板机（经另一台机器连内网 / ProxyJump）
+
+> **0.4.25 新增；当前仅 VS Code 扩展支持**（桌面 0.9.9 / CLI 暂未实现，见本节末尾「边界」）。
+
+要连的是**内网机器**（公司内网、家里内网、只有跳板机能访问的网段），但 SSH 只能先登到一台公网可达的跳板机时：给目标档案加一个 `jump`，填**现有某个「直连档案」的名字**（不用再建一份跳板机专用配置）——连接时先 SSH 到跳板机，再由跳板机转发到目标 `host:port`（就是 `ssh -J` / `ProxyJump` 的语义）。
+
+```jsonc
+// ~/.bastionshell/profiles.jsonc
+[
+  // 跳板机：就是一条普通直连档案（这台公网可达 / 本机能连上）
+  { "name": "gateway", "host": "203.0.113.10", "port": 22,
+    "username": "ops", "authMethod": "key", "mode": "direct" },
+
+  // 目标：内网机器（本机 DNS 解析不到 / 路由不通都没关系，由跳板机去连）
+  { "name": "内网数据库", "host": "10.20.30.40", "port": 22,
+    "username": "root", "authMethod": "key", "mode": "direct", "jump": "gateway" }
+]
+```
+
+- 也可以在**新建档案向导**里选「跳板机（可选）」，或档案右键 **「设置这个档案的跳板机…」**（命令 `bastion.setProfileJump`）；跳板机列表只列 `mode: "direct"` 的现有档案。
+- **多跳**：跳板档案自己也可以有 `jump`（`目标 → jump: B → jump: C`），自动按 `C → B → 目标` 顺序建立隧道；禁止成环（报错会写全链 `A → B → A`），最多 8 跳。
+- **跳板档案必须是 `mode: "direct"`**（`bastion` 堡垒机档案不能当跳板，第一版不支持）；**目标档案** direct / bastion 都可以。
+- **认证**：每一跳用**它自己档案**的认证方式（密码 / 私钥 / 系统 SSH agent / 私钥口令）。跳板机的密码/口令同样可保存到系统钥匙串（按跳板档案名存），提示与保存选项和普通档案一致；跳板机若要动态码，会走现有 MFA 输入（跳板机用密钥或 agent 最省事、最稳）。
+- **本地代理**：只有**第一跳（根跳板）**走本地代理（根跳板档案自己的 `proxy` 或全局 `bastion.proxy`）；隧道内的其它跳与目标不再走本地代理（它们本来就在 SSH 隧道里）；目标档案的 `proxy` 在经跳板连接时会被忽略（日志会写明）。
+- **代理 vs 跳板**：`proxy` 是 Clash/v2ray 之类的本地 SOCKS5/HTTP 代理；`jump` 是 SSH 跳板机——两者可同时用（第一跳走代理，后面走 SSH 隧道）。
+- **调试**：`-v` 会看到 `▶ 跳板 1/2：user@host:port（档案 gateway）` 和每跳的握手/认证时间线；错误信息会带跳板名（如 `跳板机「gateway」连接失败：…`）。
+- **覆盖范围**：凡经 `ensureConnection` 的路径自动生效——终端会话（含多会话复用/一次认证）、部署任务（直连/跨档案/引用）、AI 的 `bastion_connect` / `bastion_exec` 等、文件上传下载、监控采样、只读/广播等；`hosts`、会话复用、报告等语义不变。
+- **导入**：`~/.ssh/config` 里的 `ProxyJump` 会被解析成跳板关系（见下一节）。
+
+**边界（0.4.25）**：
+- **仅 VS Code 扩展**：桌面 0.9.9 与 CLI 暂不支持 `jump`——它们会忽略该字段、直接连目标 host（内网机器通常连不上）；共享 `profiles.jsonc` 里的 `jump` 字段会被保留，桌面编辑档案不会抹掉它。桌面/CLI 的跳板支持后续版本对齐。
+- 只支持**直连档案**当跳板；堡垒机档案当跳板（在已登录的堡垒机会话里再开隧道）以后再说。
+- 跳板机的密码/口令按跳板档案名存钥匙串；跳板机密码/口令错了的报错会指明是哪一跳（`跳板机「gateway」连接失败：…`，原始 ssh2 错误只进日志，不会误报成目标档案的凭据问题），改密码/清口令去「凭据管理」里对该跳板档案操作，然后重连即可（不会自动弹「重置密码」流程）。
+- **跳板机若要动态码**：复用现有 MFA 输入弹窗（终端内输入）与 `answerPrompts`；但**未在真机 MFA 环境验证**（测试台只有密钥）；且跳板 MFA 失败**不会自动重试**（重连即可）；目标自己的 MFA 失败仍会自动重试并重建整条链。
+- 跳板机的主机指纹：与扩展现有直连一致，**0.4.25 未新增**每跳 known_hosts 校验（扩展本来就不校验主机指纹；`known_hosts` 校验只在 CLI/桌面侧）。
+- `~/.ssh/config` 的 `ProxyCommand` 仍不支持（跳过并列出）。
+
 ## 从 `~/.ssh/config` 导入档案
 
 客户习惯用 `~/.ssh/config` 的，不用再一个个手录：档案视图标题栏的导入按钮，或命令 **「BastionShell: 从 ~/.ssh/config 导入档案…」**。
@@ -634,6 +671,8 @@ See "systemctl status myapp.service" and "journalctl -xe" for details.
 - **只读、单向**：只读 config、写入 `profiles.jsonc`；**绝不写回** `~/.ssh/config`，不复制私钥、不落密码；
 - **先预览再写**：多选列表，每行 `别名 → user@host:port · 私钥/agent/密码`；
 - **同名档案默认不勾**：勾了同名的会再问一次「覆盖同名 / 跳过同名」；其它已有档案一个不动；重复运行 = 已有跳过、新增追加；
+- **`ProxyJump` 自动接成跳板（0.4.25）**：跳板是同一份 config 里的 Host 块或已存在的 direct 档案时，目标档案会带上 `jump`（多跳 `A,B` 映射成 `目标 → jump: B → jump: A` 的链，预览/结果写 `经跳板机 A → B`）；跳板若是同 config 的候选且没勾，会**连带导入**（连带跳板与现有同名时同样问「覆盖/跳过」：跳过则不导入依赖它的目标）；覆盖同名时以新 config 为准（新 config 没写 ProxyJump 会清掉旧 `jump`）；
+- **ProxyJump 的边界**：不合成「config 里没出现、现有档案里也没有」的 host（`ProxyJump user@host:port` 的账号/端口与命中的候选/现有档案不一致时也跳过并说明，不会悄悄改账号/端口）；中间跳是现有档案、但它的 `jump` 链不覆盖前置跳时跳过并提示（**不替你改现有档案**）；成环 / 超过 8 跳 / 找不到目标 / 跳板是堡垒机档案 → 跳过并写明原因；写盘前还会按最终档案再校验一遍跳板链（不合格的本次导入项剔除，覆盖项恢复原档案）；`ProxyCommand` 仍跳过（同主机同时有 ProxyJump 与 ProxyCommand 时按 ProxyCommand 跳过）；
 - 默认读 `~/.ssh/config`（设置 `bastion.sshConfigPath` 可改；文件不存在会让你选文件）。
 
 能导什么（对齐 OpenSSH 语义：**按文件顺序、先到先得**，`Host *` 放末尾才是兜底，`Include` 就地展开）：
@@ -646,7 +685,8 @@ See "systemctl status myapp.service" and "journalctl -xe" for details.
 `IdentitiesOnly` | 无需字段：给了私钥路径就只试那把，语义一致 |
 没写 `IdentityFile` | 对齐 OpenSSH：默认密钥 `id_ed25519` → `id_ecdsa` → `id_rsa` → 系统 agent → 密码（连接时输入） |
 `Include` | 递归展开（相对路径按当前 config 所在目录、通配、防环、最多 8 层） |
-**`ProxyJump` / `ProxyCommand`** | **跳过并在结果里列出**（我们暂不支持跳板链，导成直连可能连不上/绕过必需跳板） |
+**`ProxyJump`** | **接成跳板**（0.4.25）：跳板 = config 里的 Host 块或已有 direct 档案 → 目标带 `jump`；`A,B` 多跳映射成链；跳板候选自动连带导入；找不到跳板目标 / 中间跳是现有档案但链不匹配 → **跳过并说明**（不替你改现有档案）；`ProxyJump none` = 直连 |
+**`ProxyCommand`** | **跳过并在结果里列出**（不支持；`ProxyJump` 已支持，但 `ProxyCommand` 自定义命令不执行） |
 `Match` | 跳过并提示（不支持） |
 `LocalForward` / `DynamicForward` | 只提示、不导（要用请手动加转发规则） |
 `StrictHostKeyChecking` / `UserKnownHostsFile` | 不跟随；固定用 `~/.ssh/known_hosts`（我们支持 `\|1\|` 哈希与 `[host]:port`，客户 ssh 连过的机器信任记录直接复用） |
@@ -933,6 +973,7 @@ ID | 名称                      | 地址          | 平台    | 组织     | �
 | `bastion.showTransferHistory` / `retryTransfer` / `clearTransferHistory` | 传输历史：打开 / 重试失败上传 / 清空 |
 | `bastion.importSshConfig` | 从 `~/.ssh/config` 导入档案（只读、预览多选、同名默认跳过） |
 | `bastion.setProfileProxy` | 设置某个档案的本地代理（档案右键「设置这个档案的代理…」） |
+| `bastion.setProfileJump` | 设置/清除某个档案的跳板机（档案右键「设置这个档案的跳板机…」；列出可用的直连档案，自动排除会成环的候选） |
 | `bastion.claimAiEndpoint` | 让 AI 连到这个窗口（切换 MCP 端点主导；点底栏「AI」那格） |
 | `bastion.monitorDetails` | 性能监控详情（点底栏 CPU / 内存 / 网络三格） |
 | `bastion.connectionDebug` | 连接调试日志（-v / -vv / -vvv）：卡在连接 / 认证 / MFA / 菜单时看「卡在哪一步、在等什么」 |
@@ -1405,7 +1446,10 @@ wsl -u root -d Debian -- bash /mnt/c/.../tools/ssh-testbed/setup-wsl.sh 2222
 用它跑：
 - `src/test/transferE2E.test.ts`（3 项）：能力探测（rz/sz/tar/md5sum）、真 ZMODEM（`rz`）上传
   的权限/可读性、中文/空格文件名；
-- 部署引擎 e2e（真 SSH 直连档案、多阶段/跨档案会话复用、`rz` 上传、报告等）。
+- 部署引擎 e2e（真 SSH 直连档案、多阶段/跨档案会话复用、`rz` 上传、报告等）；
+- 跳板机 e2e（0.4.25）：在 WSL 的 `/etc/hosts` 加一条**只有跳板机能解析**的名字（如 `127.0.0.1 bs-intranet`），
+  目标档案 host 写 `bs-intranet`、`jump` 指向 `127.0.0.1:2222` 的直连档案——本机直连必失败（DNS 解析不到），
+  经跳板成功；再让 `jump` 档案自身也指向跳板即可验多跳（`jump2` 的 host 也写 `bs-intranet`）。
 
 E2E 用例在没有测试台环境变量时**自动跳过**（`npm test` 与 CI 不受影响，只显示 3 项 skipped）。
 
@@ -1414,7 +1458,7 @@ E2E 用例在没有测试台环境变量时**自动跳过**（`npm test` 与 CI 
 ```bash
 npm install
 npm run compile     # 只编译
-npm test            # 编译 + 跑单元测试（1121 项，其中 3 项需要测试台的自动跳过）
+npm test            # 编译 + 跑单元测试（1170 项，其中 3 项需要测试台的自动跳过）
 npm run test:only   # 不编译，直接跑已编译的测试
 npm run package     # 编译 + 打包 vsix
 ```

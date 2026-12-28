@@ -8,8 +8,9 @@
 import * as vscode from 'vscode'
 import { isDirectProxy, parseProxyUrl, redactProxyUrl } from './core/proxyTunnel'
 import { isPublicKeyPath } from './core/sshKeyPath'
+import { findJumpProfile, resolveJumpChain } from './core/jumpChain'
 import { BastionTerminal, stripAnsi, shQuote, type ScreenMark } from './terminal'
-import { ConnectionManager, SharedConnection } from './connection'
+import { ConnectionManager, SharedConnection, type JumpHop } from './connection'
 import type { ConnectionProfile } from './profiles'
 import {
   getProfiles,
@@ -58,6 +59,73 @@ export interface ProfilePickItem extends vscode.QuickPickItem {
   profile?: ConnectionProfile
 }
 
+/**
+ * 取一个档案的密码：先读 SecretStorage；没存过就问（password 输入框 + 是否保存）。
+ * 主档案与跳板机共用（`isJump` 只改提示文案/日志标签；主档案的弹窗顺序与文案保持不变）。
+ * 用户取消 → undefined。
+ */
+async function resolvePasswordFor(profile: ConnectionProfile, isJump: boolean): Promise<string | undefined> {
+  const saved = await getPassword(ctx, profile.name)
+  if (saved) return saved
+  const prompt = isJump
+    ? `跳板机「${profile.name}」的密码（${profile.username}@${profile.host}）`
+    : `密码（${profile.username}@${profile.host}）`
+  const w = menuDbg.wait(1, isJump ? '用户输入跳板机密码（弹窗）' : '用户输入密码（弹窗）', {
+    detail: `档案 ${profile.name}；密码只留在内存`
+  })
+  const p = await vscode.window.showInputBox({
+    prompt,
+    password: true,
+    ignoreFocusOut: true
+  })
+  if (p === undefined) {
+    w.fail('用户取消')
+    return undefined
+  }
+  w.ok('已输入')
+  const sw = menuDbg.wait(1, '用户选择是否保存密码（弹窗）', { detail: '保存到本机（加密）/ 不保存' })
+  const save = await vscode.window.showQuickPick(['不保存', '保存到本机（加密）'], {
+    placeHolder: isJump ? '是否保存跳板机密码（保存后不再问）？' : '是否保存密码？'
+  })
+  sw.ok(save ?? '取消（不保存）')
+  if (save === '保存到本机（加密）') {
+    await savePassword(ctx, profile.name, p)
+  }
+  return p
+}
+
+/**
+ * 取一个档案的私钥口令：`undefined` = 没存过（要问）；`''` = 存过且这把私钥本来就不需要口令。
+ * 主档案与跳板机共用（`isJump` 只改提示文案/日志标签；主档案的弹窗顺序与文案保持不变）。
+ * 用户取消 → undefined。
+ */
+async function resolvePassphraseFor(profile: ConnectionProfile, isJump: boolean): Promise<string | undefined> {
+  const savedPass = await getPassphrase(ctx, profile.name)
+  if (savedPass !== undefined) return savedPass
+  const w = menuDbg.wait(1, isJump ? '用户输入跳板机私钥口令（弹窗）' : '用户输入私钥口令（弹窗）', {
+    detail: `档案 ${profile.name}；无口令直接回车`
+  })
+  const p = await vscode.window.showInputBox({
+    prompt: isJump
+      ? `跳板机「${profile.name}」的私钥口令（无则直接回车）`
+      : '私钥口令（无则直接回车）',
+    password: true,
+    ignoreFocusOut: true
+  })
+  if (p === undefined) {
+    w.fail('用户取消')
+    return undefined
+  }
+  w.ok(p ? '已输入口令' : '空口令（无口令私钥）')
+  const sw = menuDbg.wait(1, '用户选择是否保存私钥口令（弹窗）', { detail: '保存到本机（加密）/ 不保存' })
+  const saveIt = await vscode.window.showQuickPick(['不保存', '保存到本机（加密）'], {
+    placeHolder: isJump ? '是否保存跳板机私钥口令（保存后不再问）？' : '是否保存私钥口令？（保存后不再问）'
+  })
+  sw.ok(saveIt ?? '取消（不保存）')
+  if (saveIt === '保存到本机（加密）') await savePassphrase(ctx, profile.name, p)
+  return p
+}
+
 /** 获取或新建该档案的已认证连接（复用免 MFA；首次会提示密码/MFA） */
 export async function ensureConnection(profile: ConnectionProfile): Promise<SharedConnection | undefined> {
   const existing = manager.get(profile)
@@ -68,60 +136,55 @@ export async function ensureConnection(profile: ConnectionProfile): Promise<Shar
     return existing
   }
 
+  // 跳板链先解析（纯逻辑）：缺失 / 成环 / 过深 / 跳板是堡垒机 → 弹任何凭据框之前就报清并放弃。
+  const profiles = getProfiles(ctx)
+  const chain = resolveJumpChain(profile, profiles)
+  if (chain.error) {
+    log(`跳板链配置错误（${profile.name}）：${chain.error}`)
+    void vscode.window.showErrorMessage(`无法连接「${profile.name}」：${chain.error}`)
+    return undefined
+  }
+
   let password = ''
   let passphrase = ''
   if (profile.authMethod === 'password') {
-    password = await getPassword(ctx, profile.name)
-    if (!password) {
-      const w = menuDbg.wait(1, '用户输入密码（弹窗）', { detail: `档案 ${profile.name}；密码只留在内存` })
-      const p = await vscode.window.showInputBox({
-        prompt: `密码（${profile.username}@${profile.host}）`,
-        password: true,
-        ignoreFocusOut: true
-      })
-      if (p === undefined) {
-        w.fail('用户取消')
-        return undefined
-      }
-      w.ok('已输入')
-      password = p
-      const sw = menuDbg.wait(1, '用户选择是否保存密码（弹窗）', { detail: '保存到本机（加密）/ 不保存' })
-      const save = await vscode.window.showQuickPick(['不保存', '保存到本机（加密）'], { placeHolder: '是否保存密码？' })
-      sw.ok(save ?? '取消（不保存）')
-      if (save === '保存到本机（加密）') {
-        await savePassword(ctx, profile.name, password)
-      }
-    }
+    const p = await resolvePasswordFor(profile, false)
+    if (p === undefined) return undefined
+    password = p
   } else if (profile.authMethod === 'key') {
     // 口令也要记住：以前每次都问、而且不给保存选项 —— AI 走档案连接时会被这个弹窗卡住。
     // 区分「没存过」(undefined) 与「存过但是空口令」('')：后者说明这把私钥本来就不需要口令。
-    const savedPass = await getPassphrase(ctx, profile.name)
-    if (savedPass !== undefined) {
-      passphrase = savedPass
-    } else {
-      const w = menuDbg.wait(1, '用户输入私钥口令（弹窗）', { detail: `档案 ${profile.name}；无口令直接回车` })
-      const p = await vscode.window.showInputBox({
-        prompt: '私钥口令（无则直接回车）',
-        password: true,
-        ignoreFocusOut: true
-      })
-      if (p === undefined) {
-        w.fail('用户取消')
-        return undefined
-      }
-      w.ok(p ? '已输入口令' : '空口令（无口令私钥）')
-      passphrase = p
-      const sw = menuDbg.wait(1, '用户选择是否保存私钥口令（弹窗）', { detail: '保存到本机（加密）/ 不保存' })
-      const saveIt = await vscode.window.showQuickPick(['不保存', '保存到本机（加密）'], {
-        placeHolder: '是否保存私钥口令？（保存后不再问）'
-      })
-      sw.ok(saveIt ?? '取消（不保存）')
-      if (saveIt === '保存到本机（加密）') await savePassphrase(ctx, profile.name, passphrase)
-    }
+    const p = await resolvePassphraseFor(profile, false)
+    if (p === undefined) return undefined
+    passphrase = p
   }
 
-  log(`新建连接（${profile.name}）`)
-  const conn = manager.getOrCreate(profile, password, passphrase)
+  // 跳板凭据：根跳板 → … → 紧邻目标的跳板，逐跳解析（按跳板档案名存钥匙串；用户取消 → 放弃连接）
+  const jumpHops: JumpHop[] = []
+  for (const hopLike of chain.hops) {
+    const hop = hopLike as ConnectionProfile
+    let hopPassword = ''
+    let hopPassphrase = ''
+    if (hop.authMethod === 'password') {
+      const p = await resolvePasswordFor(hop, true)
+      if (p === undefined) {
+        log(`用户取消：跳板机「${hop.name}」密码输入（${profile.name}）`)
+        return undefined
+      }
+      hopPassword = p
+    } else if (hop.authMethod === 'key') {
+      const p = await resolvePassphraseFor(hop, true)
+      if (p === undefined) {
+        log(`用户取消：跳板机「${hop.name}」私钥口令输入（${profile.name}）`)
+        return undefined
+      }
+      hopPassphrase = p
+    }
+    jumpHops.push({ profile: hop, password: hopPassword, passphrase: hopPassphrase })
+  }
+
+  log(`新建连接（${profile.name}）${jumpHops.length > 0 ? `（经跳板 ${jumpHops.map((h) => h.profile.name).join(' → ')}）` : ''}`)
+  const conn = manager.getOrCreate(profile, password, passphrase, jumpHops)
   setLastBastionProfile(profile)
   attachReconnectNotice(conn, profile)
   return conn
@@ -729,15 +792,137 @@ export async function setProfileProxy(item?: BastionTreeItem): Promise<void> {
   )
 }
 
+/**
+ * 命令 / 右键：设置这个档案的跳板机（0.4.25）。
+ *
+ * 交互仿 setProfileProxy：先选目标档案（右键进来则已定），再选跳板：
+ *   - `不使用跳板机` → 清掉 jump（直连 / 走自己的代理）；
+ *   - 直连档案（排除自己）→ 写 `jump = 对方 name`；
+ *   - 用 `resolveJumpChain` 先算一遍：会成环 / 链本身有问题的候选标「不可选」并给出原因，选了不落盘。
+ */
+export async function setProfileJump(item?: BastionTreeItem): Promise<void> {
+  let pickedTarget: ConnectionProfile | undefined = item?.profile
+  if (!pickedTarget) {
+    const list = getProfiles(ctx)
+    if (list.length === 0) {
+      void vscode.window.showInformationMessage('还没有连接档案')
+      return
+    }
+    const picked = await vscode.window.showQuickPick(
+      list.map((p) => ({
+        label: p.name,
+        description: `${p.username}@${p.host}`,
+        detail: p.jump ? `跳板机：${p.jump}` : '跳板机：不使用',
+        profile: p
+      })),
+      { placeHolder: '选择要设置跳板机的档案' }
+    )
+    if (!picked) return
+    pickedTarget = picked.profile as ConnectionProfile
+  }
+  const profiles = getProfiles(ctx)
+  const target = profiles.find(
+    (p) => p.name === pickedTarget!.name && p.host === pickedTarget!.host && p.username === pickedTarget!.username
+  )
+  if (!target) {
+    void vscode.window.showWarningMessage(`找不到档案「${pickedTarget.name}」（可能刚被删了）`)
+    return
+  }
+
+  type JumpPickItem = vscode.QuickPickItem & { jump?: string; blocked?: boolean }
+  const items: JumpPickItem[] = [
+    {
+      label: '不使用跳板机',
+      description: target.jump ? `当前：经 ${target.jump} 跳转` : '直接连接（默认）',
+      jump: ''
+    }
+  ]
+  const candidates = profiles.filter((p) => p.mode === 'direct' && p.name !== target.name)
+  for (const p of candidates) {
+    // 试算：若把 p 设为 target 的跳板，整条链还能不能解析（成环 / 链断 / 过深 都在这里拦）
+    const probe = resolveJumpChain({ ...target, jump: p.name }, profiles)
+    if (probe.error) {
+      items.push({
+        label: `${p.name}（${p.username}@${p.host}）`,
+        description: '不可选',
+        detail: probe.error,
+        jump: p.name,
+        blocked: true
+      })
+    } else {
+      const chainText = [...probe.hops.map((h) => h.name), target.name].join(' → ')
+      items.push({
+        label: `${p.name}（${p.username}@${p.host}）`,
+        description: probe.hops.length > 1 ? `经 ${probe.hops.length} 跳：${chainText}` : '直连档案，可作跳板机',
+        detail: p.proxy ? `提示：非根跳板会忽略它自己的 proxy 设置` : undefined,
+        jump: p.name
+      })
+    }
+  }
+  // 当前 jump 写的是别名/或被手改成指向不存在档案：给一行说明（不擅自改）
+  if (target.jump && !items.some((it) => it.jump === target.jump)) {
+    items.splice(1, 0, {
+      label: `当前设置：${target.jump}`,
+      description: '保持当前 jump 引用不变',
+      jump: target.jump
+    })
+  }
+
+  const picked = await vscode.window.showQuickPick(items, {
+    title: `设置档案「${target.name}」的跳板机`,
+    placeHolder: target.jump ? `当前跳板机：${target.jump}；选择新的跳板机（或改为不使用）` : '选择跳板机（可选；先 SSH 到它，再由它转发到本档案）'
+  })
+  if (!picked) return
+  if (picked.blocked) {
+    const why = typeof picked.detail === 'string' ? picked.detail : '跳板链无效'
+    void vscode.window.showWarningMessage(`不能把「${picked.jump}」设为「${target.name}」的跳板机：${why}`)
+    return
+  }
+  const next = (picked.jump ?? '').trim()
+  if (next) {
+    // 落盘前再校验一次（防止选完之后档案被别处改了）
+    const check = resolveJumpChain({ ...target, jump: next }, profiles)
+    if (check.error) {
+      void vscode.window.showWarningMessage(`不能把「${next}」设为「${target.name}」的跳板机：${check.error}`)
+      return
+    }
+    target.jump = next
+  } else {
+    delete target.jump
+  }
+  saveProfiles(ctx, profiles)
+  profilesProvider.refresh()
+  if (!next) {
+    void vscode.window.showInformationMessage(`已更新档案「${target.name}」的跳板机：不使用跳板机`)
+    return
+  }
+  const after = resolveJumpChain(target, profiles)
+  const chainText = [...after.hops.map((h) => h.name), target.name].join(' → ')
+  void vscode.window.showInformationMessage(`已更新档案「${target.name}」的跳板机：${chainText}`)
+}
+
 export async function deleteProfile(item: BastionTreeItem): Promise<void> {
   if (!item || !item.profile) return
+  const profilesBefore = getProfiles(ctx)
+  // 谁把这个档案当跳板（按 name 或 alias 解析到它）—— 删除前明说，且**不**自动改别人的 jump
+  const dependents = profilesBefore.filter(
+    (p) =>
+      p.name !== item.profile!.name &&
+      !!p.jump &&
+      findJumpProfile(p.jump, profilesBefore).profile?.name === item.profile!.name
+  )
+  const baseMsg = `删除档案「${item.profile.name}」（${item.profile.username}@${item.profile.host}）？`
+  const jumpNote =
+    dependents.length > 0
+      ? `\n\n注意：有 ${dependents.length} 个档案把它当跳板（${dependents.map((p) => p.name).join('、')}）—— 删除后这些档案会连不上（请先改它们的 jump）`
+      : ''
   const confirm = await vscode.window.showWarningMessage(
-    `删除档案「${item.profile.name}」（${item.profile.username}@${item.profile.host}）？`,
+    baseMsg + jumpNote,
     { modal: true },
     '删除'
   )
   if (confirm !== '删除') return
-  const profiles = getProfiles(ctx)
+  const profiles = profilesBefore
   const idx = profiles.findIndex(
     (p) => p.name === item.profile!.name && p.host === item.profile!.host && p.username === item.profile!.username
   )
@@ -814,6 +999,23 @@ export async function createProfile(): Promise<ConnectionProfile | undefined> {
     }
   }
 
+  // 跳板机（可选）：只在「直连档案」里选（排除自己）；取消该步 = 不使用跳板机（不算取消整个向导）
+  type NewJumpItem = { label: string; description?: string; detail?: string; jump: string }
+  const jumpCandidates = getProfiles(ctx).filter((p) => p.mode === 'direct' && p.name !== name)
+  const jumpItems: NewJumpItem[] = [
+    { label: '不使用跳板机', description: '直接连接（默认）', jump: '' },
+    ...jumpCandidates.map((p) => ({
+      label: `${p.name}（${p.username}@${p.host}）`,
+      description: p.jump ? `自身经 ${p.jump} 跳转` : '直连档案，可作跳板机',
+      detail: `jump = ${p.name}`,
+      jump: p.name
+    }))
+  ]
+  const jumpPick = await vscode.window.showQuickPick(jumpItems, {
+    placeHolder: '跳板机（可选）：先 SSH 到它，再由它转发到本档案'
+  })
+  if (jumpPick && jumpPick.jump) profile.jump = jumpPick.jump
+
   const globalProxy = (vscode.workspace.getConfiguration('bastion').get<string>('proxy', '') ?? '').trim()
   const proxy = await vscode.window.showInputBox({
     prompt: globalProxy
@@ -840,4 +1042,3 @@ export async function createProfile(): Promise<ConnectionProfile | undefined> {
   saveProfiles(ctx, profiles)
   return profile
 }
-
