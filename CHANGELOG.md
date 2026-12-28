@@ -1,3 +1,53 @@
+## 0.4.26
+
+### 新增：云同步（WebDAV / S3 兼容对象存储 / SFTP 自有服务器 / 手动导出导入）—— 仅 VS Code 扩展
+
+按 2026-12-28 用户决定："只做没有密码和凭据的同步，同步本质上就是把所有我们创建的东西同步过去，还有设置什么的……本身不就是 json 文件嘛，直接传上去，再拉下来……这次只做扩展。四种方式一起做。" 不做 VS Code Settings Sync / 同步盘 / Gist / 网盘 API / 自建服务；不做账号体系；不做自动合并、不做后台自动同步；**只做扩展**（桌面 `0.9.9` 与 CLI 本轮不动）。
+
+**同步什么（原样文件，远端目录里人手动也能看/拷走）**
+
+- 共享目录 `~/.bastionshell`：`profiles.jsonc`（含代理、跳板机 `jump`；不含密码）、`habits.jsonc`、`dangerRules.jsonc`、`menuHints.jsonc`、`quickCommands.jsonc`、`forwardRules.jsonc`、`deploy-tasks/*.json(c)`（中文/空格文件名原样；不递归子目录）。
+- 设置：虚拟文件 `settings.json` = 用户**显式设置过**（`inspect().globalValue !== undefined`）的 `bastion.*`，**排除 4 个本机相关**：`bastion.downloadDir`、`bastion.proxy`、`bastion.sshConfigPath`、`bastion.mcpPort`；没有可同步设置时不产生 `settings.json`；key 排序保证多机字节一致；应用时逐 key `config.update(..., Global)`，失败项记 errors。
+- **不传**：保存的密码/私钥口令、凭据清单、先验本人 PIN、MCP token/绑定、日志、操作记录、传输历史、部署报告、下载文件；引擎对 local/remote 的清单再做一次白名单过滤，非同步文件不会被上传/下载/删除（e2e 用哨兵内容+文件名双重断言远端没有）。
+- 远端布局：同步根 `bastion-sync/`（WebDAV：用户 URL 下建 `bastion-sync/`；SFTP：用户给的远端目录；S3：`<prefix>` 默认 `bastion-sync/`；手动导出：`<文件夹>/bastion-sync/`）；备份在 `<root>/backup/<stamp>/<rel>`（list 忽略 `backup/`）；本机备份 `<shared>/backups/cloud-sync/<stamp>/<rel>`。
+
+**核心引擎（`src/core/cloudSync/**`，纯 Node 无 vscode；11 文件：types/util/plan/engine/settings/state/snapshot/http/webdav/s3/index）**
+
+- `planCloudSync` / `runCloudSync`（`CloudLocal`/`CloudRemote` 接口；upload/download/both）。
+- `upload`（本机→远端镜像）：本机有→上传（远端旧值先 `putBackup`）；远端多出→先备份再删。`download`（远端→本机镜像）：反之（本机旧值先 `local.backup`）。覆盖/删除前备份失败则不覆盖该项，记 errors 继续；不静默丢数据。
+- **`both`（双向，基于上次同步 state 的每文件 sha256）**：只有一边改→传那边；两边相同→不动；两边都改且不同→**冲突跳过、两边不动、state 保持旧值**；删除传播（state 有该 rel：一边删、另一边没改 → 先备份再删；一边删、另一边改了 → `delete-vs-change` 冲突）；**首次/新文件（state 无该 rel）**：仅本机有→自动上传、仅远端有→自动下载（换新电脑点双向直接拉远端并写 state）、两边都有且不同→`first-sync` 冲突。冲突原因：`both-changed` / `first-sync` / `delete-vs-change`。幂等。
+- `state`：本机 `globalStorage/cloud-sync-state.json`（`{version:1, targets:{[key]:{lastSyncAt, files:{rel:sha256}}}}`；targetKey：`webdav:<url>` / `s3:<endpoint>|<bucket>|<prefix>` / `sftp:<profile>|<remoteDir>`）；成功项更新、冲突保持旧值、失败回退旧值、删除移除；有 errors 时 `lastSyncAt` 不推进。
+- 设置：`filterSyncableSettings`（只留 `bastion.*`、排除 4 键）、`parseSettingsSnapshot`（返回前同样过滤）；`settings.json` 的 put 写 VS Code 设置、del 不删本机设置（删除不传播）、backup 写备份文件。
+- 快照：`exportSnapshot(destDir, files, {stamp?, readme?})` 写 `<destDir>/bastion-sync/` + `README.txt`；已有旧目录整体改名 `bastion-sync.bak-<stamp>`（不直接删）；`readSnapshot(pickedDir)` 自动识别父目录或 `bastion-sync/`，只读白名单+`settings.json`、忽略 README/backup/其它。
+- **WebDAV**（`webdav.ts`）：Basic Auth；PROPFIND Depth 1（容错命名空间/href 绝对或相对，URL decode，忽略目录自身/backup/）；GET/PUT/DELETE/MKCOL（405/409 容忍、PUT 自动建目录也兼容）；中文/空格逐段编码；非 2xx 可读错误（401/403 提示账号密码/权限）；`insecureTls` 才跳过证书校验、默认严格；20s 超时；`testWebDavConnection` = PROPFIND root（不存在则建）+ 写/删一个隐藏探针（验证可读写，非白名单、list 忽略、已清理）。
+- **S3 兼容对象存储**（`s3.ts`）：手写 SigV4（AWS4-HMAC-SHA256、`x-amz-content-sha256`=payload sha256、canonical URI/query、region、Host 含端口）；endpoint 主机以 `amazonaws.com`/`aliyuncs.com` 结尾默认 virtual-hosted（`bucket.` 前缀），其余 path-style（显式 `pathStyle` 优先）；`list` = ListObjectsV2 分页（解析 Key/Size，`NextContinuationToken` 编码；只取 `<prefix>/` 顶层白名单 + `deploy-tasks/*`，忽略 backup/，逐个 GET）；put/del/putBackup；错误解析 `<Code>/<Message>`；`testS3Connection` = ListObjectsV2 max-keys=1（只读）。
+- 单测：`cloudSync.test.ts`（51）+ `cloudSyncProviders.test.ts`（27）→ **78 条**（plan 全分支、engine 内存 fake：备份严格先于覆盖/删除、备份失败不覆盖、state 回退、errors、中文/空格/emoji、幂等、双机流转；本地假 WebDAV/S3、SigV4、编码、分页、错误、超时、TLS 严格/`insecureTls`、PUT 409 重试等）。
+
+**扩展胶水与界面（`src/cloudSync/**`：config/local/sftp/sync/ui/index；`src/extension.ts` 注册；`package.json` 命令/keywords）**
+
+- 命令 `bastion.cloudSync`（"BastionShell: 云同步（WebDAV / S3 / SFTP / 导出导入）…"）：主菜单 6 项（WebDAV 同步 / S3 兼容对象存储同步 / SFTP / SSH 服务器同步 / 导出到文件夹（快照）/ 从文件夹导入（快照）/ 清除已保存的同步设置）。已配置的方式显示当前目标与 saved 状态。
+- 配置向导（失败 modal 可重试/重新填写/取消）：WebDAV（URL、用户名、密码、https 可问忽略证书校验）；S3（Endpoint、Region 默认 `us-east-1`/R2 填 `auto`、Bucket、Prefix 默认 `bastion-sync`、Access Key ID、Secret Access Key）；SFTP（选现有 **direct** 档案——可带 `jump` 跳板、远端目录默认 `/home/<username>/bastion-sync`、`~` 展开、拒绝相对路径；测试连接 = 连一次 + 列目录探测）。
+- 操作菜单：**双向同步（推荐）** / 上传（本机 → 远端） / 下载（远端 → 本机） / 修改连接设置（密码留空=保持）/ 清除这个方式的连接设置。上传/下载先 modal 确认；双向先只读预检，有删除计划先 modal 列出将删文件再确认；冲突 → modal「有 N 个同步文件冲突（…），本次没有动它们。要用哪边？」按钮 `用本机覆盖远端（上传）` / `用远端覆盖本机（下载）` / `先不管`；结果 info/warning 汇总（数量、文件清单、冲突原因中文、备份戳与位置、state 路径）；errors/state 写失败给 warning。
+- 导出/导入：导出选文件夹 → `bastion-sync/`（旧目录 `.bak-`）；导入选父目录或 `bastion-sync/` → modal `覆盖本机` / `只补缺` / `取消`（覆盖：先备份本机现有同步文件 → 写快照/删多出 → 应用 settings；只补缺：只写本机没有的、已有不动、不导设置、不删不备份；都不改 state/远端）。
+- 本机配置（不同步）：`globalStorage/cloud-sync.json` 只存非密（webdav `{url,username,insecureTls}`、s3 `{endpoint,region,bucket,prefix,accessKeyId,pathStyle}`、sftp `{profile,remoteDir}`）；SecretStorage：`bastion.sync.webdav.password`、`bastion.sync.s3.secretKey`；SFTP 不另存凭据（复用档案 + `ensureConnection`，临时连接用完 `dropPooledConnection`，不关用户已开终端）；`cloud-sync-state.json`；备份 `<shared>/backups/cloud-sync/`。
+- SFTP provider（`sftp.ts`）：按 name/alias 找档案、要求 direct（可 jump）、`ensureConnection` + `waitReady()` + `rawClient.sftp()`；list 根白名单含 `settings.json` + `deploy-tasks/*.json(c)`；mkdirp + 临时文件 + rename 覆盖（失败 unlink 再 rename）；del ENOENT 容忍；putBackup 到 `<remoteDir>/backup/<stamp>/<rel>`；中文错误（认证/拒连/超时/权限/找不到档案/非直连/相对目录）。
+- `src/sessions.ts` 仅追加 `hasPooledConnection` / `dropPooledConnection` 两个 helper（不动 ensureConnection/jump 逻辑）；`src/test/cloudSyncExt.test.ts`（10 条：本机文件收集/settings 排除/备份/快照/SFTP 路径/错误等）。
+
+**测试**：`npm test`：**1258 项 / 1255 通过 / 0 失败 / 3 跳过**（0.4.25 为 1170/1167/0/3；新增 88 条 = core 78 + ext 10；0 回归）；`check:core`（72 文件 0 vscode）/`check:load`（136 模块）/`requires`（714）/`assets`（4）/`cycles`（252 模块 0 新环，已知遗留 5）/`check:unused` 全过。
+
+**真机 e2e**（本地 rclone v1.76.0 WebDAV `18081` / S3 `18082` + WSL sshd `2222`；临时 HOME/shared/state/secrets/settings 分多台模拟）：
+- `C:/Temp/cloud-sync-e2e.cjs`（扩展 runtime + vscode 桩驱动真实命令流程）：**518 通过 / 0 失败**（~80s；Lead 在 rclone 重启后独立复跑同样 518/0）。分组：WebDAV 130（配置向导 UI/上传确认/下载/双向/冲突弹窗选上传·下载/删除确认）；S3 上传+下载 56、双向/冲突/删除/镜像/幂等 56；SFTP 上传+下载 60、双向/冲突/删除/镜像/幂等 63；首次两边不同 first-sync 冲突+新文件自动传/拉+空本机 both 自动下载 50；导出/导入 53（`.bak-`、覆盖/只补缺）；错误路径 18（WebDAV 错密码含重试/重填、S3 错 bucket/secret/连不上、SFTP 错档案/端口/bastion 模式/坏私钥/相对目录）；落盘/修改连接/清除 32（cloud-sync.json 只非密、两个 secret、SFTP 不另存、state 三 target、清除只删本机配置密钥 state、不动远端与本机文件）。
+- Lead 独立 e2e（`C:/Temp/cloud-sync-e2e-lead.cjs`，直接驱动 core 引擎 + 真 rclone + 本机文件）：**50/50**——A 上传 → 远端原样（含中文任务名、profiles 注释/`jump`、settings 仅非排除项、无凭据/非白名单）；新电脑空本机 `both` 自动下载；交叉修改互传；同文件两边都改 → 冲突跳过两边不动+无新备份+state 保留 → 选上传（远端 backup 存 B 旧值）/选下载（本机 backups 存 B 旧值）；删除传播（两端先备份）；幂等；快照导出/再导出 `.bak-`/读取；WebDAV/S3 错密码/错 Secret 可读错误。
+- 环境备注：rclone `serve webdav`/`serve s3` 默认 5 分钟目录缓存，清空目录后会出现「PROPFIND 有、GET reset」假故障 → e2e 的 rclone 必须带 `--dir-cache-time 0s --poll-interval 0`（仅测试台；产品不受影响）；另外 rclone `serve s3`（v1.76.0 实验性）长时间运行后偶发单个 GET 20s 超时/首次连接失败——**重启 rclone 后同一套 e2e 复跑 518/0**（Lead 独立复跑确认），属测试台服务不稳定，不是扩展/核心逻辑问题（核心级真机 e2e 50/50 稳定通过）；WSL 重启后 sshd 可能没起来（`wsl -u root -d Debian -- /usr/sbin/sshd -f /etc/ssh/bastiontest-sshd_config`，e2e preflight 已自动拉起）。
+
+**边界 / 未验证（如实）**：
+- **仅本地 rclone 兼容服务 + WSL sshd 真跑**；未连真实坚果云 / Nextcloud / Cloudflare R2 / 阿里云 OSS / AWS S3。WebDAV 已对 rclone 的 multistatus/href（绝对/相对）+ 自签 HTTPS 假服务器验证；其它厂商 XML 变体未逐一验；3xx 重定向不跟随（给可读错误）。S3 virtual-hosted（`bucket.` 主机）只单测签名/地址解析，未对真实 virtual-hosted 端点发请求；自签 HTTPS 的 S3 兼容端点无 `insecureTls` 开关；bucket 名含 `.` 时 AWS 证书通配可能不匹配（建议显式 `pathStyle`）。大文件未压测（都是小 JSON；S3 分页 1005 个小文件已验证）。
+- **SFTP 跳板链真实连接未在云同步 e2e 跑**（仅档案筛选/映射；实际连接复用现有 `ensureConnection`，跳板路径已由 0.4.25 e2e 覆盖）；SFTP 仅支持 direct 档案（bastion 模式给可读拒绝并提示用 direct+jump）。
+- **真实 VS Code 宿主 UI 未人工点**：全部用 vscode 桩队列驱动 `runCloudSync()` 真跑业务/弹窗文案/按钮；真实 QuickPick/InputBox 渲染与 `inspect().globalValue` 行为按 VS Code API 实现。
+- 不做自动合并；冲突一律跳过协商；`settings.json` 删除不传播（本机设置被清空不会删远端 settings；远端删 settings 后本机仍在，双向可能提示冲突）；同秒跨机器远端备份戳碰撞概率极低（同进程自动 `-2/-3`）；SFTP 删文件不清理空目录。
+- 仅扩展：桌面 0.9.9 / CLI 没有云同步入口（它们读同一批 `~/.bastionshell` 文件，扩展同步下来的配置直接生效）；桌面/CLI 的云同步后续版本再对齐。
+- 版本：`package.json` 0.4.26、`VERSION = '0.4.26-cli'`；桌面仓库不动（0.9.9）。
+
 ## 0.4.25
 
 ### 新增：跳板机（经现有直连档案中转连内网）+ `~/.ssh/config` 的 `ProxyJump` 导入 —— 仅 VS Code 扩展

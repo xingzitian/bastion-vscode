@@ -2,7 +2,7 @@
   "name": "bastion-vscode",
   "displayName": "BastionShell SSH",
   "description": "SSH 堡垒机终端：一次 MFA + 连接复用，多开会话 / 批量部署 / SFTP·rz 传输 / 端口转发 / 快捷命令 / 底栏性能监控；内置凭据管理（查看密码前须通过 Windows Hello、系统密码或本地 PIN）；15 个 MCP 工具让 Copilot / Cursor / Claude Code 直接操作你已登录的会话",
-  "version": "0.4.25",
+  "version": "0.4.26",
   "publisher": "xingzitian",
   "author": "杏子甜",
   "license": "MIT",
@@ -58,7 +58,11 @@
     "socks5",
     "http-proxy",
     "performance-monitor",
-    "linux-monitor"
+    "linux-monitor",
+    "云同步",
+    "WebDAV",
+    "S3",
+    "同步"
   ],
   "activationEvents": [
     "onStartupFinished",
@@ -141,7 +145,8 @@
     "onCommand:bastion.setProfileJump",
     "onCommand:bastion.claimAiEndpoint",
     "onCommand:bastion.importSshConfig",
-    "onCommand:bastion.monitorDetails"
+    "onCommand:bastion.monitorDetails",
+    "onCommand:bastion.cloudSync"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -949,6 +954,11 @@
         "command": "bastion.monitorDetails",
         "title": "性能监控详情",
         "category": "BastionShell"
+      },
+      {
+        "command": "bastion.cloudSync",
+        "title": "云同步（WebDAV / S3 / SFTP / 导出导入）…",
+        "category": "BastionShell"
       }
     ],
     "keybindings": [
@@ -969,6 +979,9 @@
       "commandPalette": [
         {
           "command": "bastion.setProfileJump"
+        },
+        {
+          "command": "bastion.cloudSync"
         }
       ],
       "view/title": [

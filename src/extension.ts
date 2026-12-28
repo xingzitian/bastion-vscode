@@ -15,6 +15,7 @@ import * as path from 'path'
 import { BastionProfilesProvider } from './profilesTree'
 import { importSshConfig } from './sshConfigImport'
 import { initMonitor, monitorDetails } from './monitor'
+import { runCloudSync } from './cloudSync'
 import { DeployTasksProvider } from './deployTree'
 import { QuickCommandsProvider, getQuickCommands, QUICK_COMMANDS_FILE } from './quickCommands'
 import { ForwardRulesProvider, getForwardRules, FORWARD_FILE, FORWARD_HEADER } from './forward'
@@ -216,6 +217,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('bastion.addProfile', addProfile),
     vscode.commands.registerCommand('bastion.importSshConfig', importSshConfig),
     vscode.commands.registerCommand('bastion.monitorDetails', monitorDetails),
+    vscode.commands.registerCommand('bastion.cloudSync', runCloudSync),
     vscode.commands.registerCommand('bastion.connectProfile', connectProfile),
     vscode.commands.registerCommand('bastion.deleteProfile', deleteProfile),
     vscode.commands.registerCommand('bastion.setProfileProxy', setProfileProxy),

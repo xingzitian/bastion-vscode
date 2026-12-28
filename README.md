@@ -34,7 +34,7 @@
 
 站在 VS Code 的肩膀上的堡垒机终端：**一次 MFA 认证 + 连接复用**，之后多开会话、批量部署、文件上传都免二次认证。
 
-> **近期要点（0.4.13–0.4.25）**：**跳板机（0.4.25，仅扩展）**——档案加 `jump` 引用**现有 direct 档案**，先 SSH 到跳板机再由它转发到内网目标（SSH ProxyJump 语义），支持链式多跳（`A → jump:B → jump:C`）；`~/.ssh/config` 的 `ProxyJump` 导入也会自动接成跳板关系（多跳 `A,B` 映射成链）；终端/部署/AI/传输等凡经 `ensureConnection` 的路径都自动生效（桌面/CLI 暂未支持，见「跳板机」）；**移除 rsync 目录同步**（0.4.24：代码 / 命令 `bastion.rsyncSyncToSession` / 设置 `bastion.rsyncEnabled`·`rsyncPath` / 测试 / 文档 / `tools/rsync-e2e` 全部删除；目录与大文件改走打包 `tar`/`zip` 后 `rz`/SFTP、或部署任务上传）；**桌面版 0.9.8/0.9.9 全量对齐**（同一份 core/CLI + 桌面部署页/报告/代理/agent/导入/历史/只读/监控；桌面与扩展**共用部署任务 + 报告 + 传输历史**）；**部署任务多阶段 / 跨档案 / 调用另一个任务**（一个任务先在 A 机器档案上做、成功后再去 B 机器档案上做；阶段失败默认拦后续；同主机会话跨阶段复用；见「多阶段 / 跨档案 / 调用另一个任务」）；**连接调试 `-v / -vv / -vvv`**（卡住时看阶段时间线 / 等待心跳 / ssh2 协议级日志，见「连接卡住了？」）；经**本地代理**连接（SOCKS5 / HTTP，按档案配置、`direct` 强制直连）；从 **`~/.ssh/config` 导入**档案（只读单向、预览多选）；**底栏性能监控**（直连 Linux：CPU 文本折线 / 内存 / 网络速率，看文件时自动隐藏）；**多窗口 AI 端点主导与切换**（底栏看得见、点一下切、主导窗口关掉自动接管）；**SFTP 传输也进传输历史**（含 `bastion_write` 等 AI 工具与直连人工上传/下载）。
+> **近期要点（0.4.13–0.4.26）**：**云同步（0.4.26，仅扩展）**——把 `profiles.jsonc`、部署任务、快捷命令、习惯/规则、`bastion.*` 设置（排除 4 个本机项）**原样**传到自己的 **WebDAV / S3 兼容对象存储 / SFTP 服务器**，或手动导出/导入文件夹；**不含密码/凭据/token/日志/历史/报告**；双向同步冲突不覆盖只提示、覆盖/删除前先备份；**跳板机（0.4.25，仅扩展）**——档案加 `jump` 引用**现有 direct 档案**，先 SSH 到跳板机再由它转发到内网目标（SSH ProxyJump 语义），支持链式多跳（`A → jump:B → jump:C`）；`~/.ssh/config` 的 `ProxyJump` 导入也会自动接成跳板关系（多跳 `A,B` 映射成链）；终端/部署/AI/传输等凡经 `ensureConnection` 的路径都自动生效（桌面/CLI 暂未支持，见「跳板机」）；**移除 rsync 目录同步**（0.4.24：代码 / 命令 `bastion.rsyncSyncToSession` / 设置 `bastion.rsyncEnabled`·`rsyncPath` / 测试 / 文档 / `tools/rsync-e2e` 全部删除；目录与大文件改走打包 `tar`/`zip` 后 `rz`/SFTP、或部署任务上传）；**桌面版 0.9.8/0.9.9 全量对齐**（同一份 core/CLI + 桌面部署页/报告/代理/agent/导入/历史/只读/监控；桌面与扩展**共用部署任务 + 报告 + 传输历史**）；**部署任务多阶段 / 跨档案 / 调用另一个任务**（一个任务先在 A 机器档案上做、成功后再去 B 机器档案上做；阶段失败默认拦后续；同主机会话跨阶段复用；见「多阶段 / 跨档案 / 调用另一个任务」）；**连接调试 `-v / -vv / -vvv`**（卡住时看阶段时间线 / 等待心跳 / ssh2 协议级日志，见「连接卡住了？」）；经**本地代理**连接（SOCKS5 / HTTP，按档案配置、`direct` 强制直连）；从 **`~/.ssh/config` 导入**档案（只读单向、预览多选）；**底栏性能监控**（直连 Linux：CPU 文本折线 / 内存 / 网络速率，看文件时自动隐藏）；**多窗口 AI 端点主导与切换**（底栏看得见、点一下切、主导窗口关掉自动接管）；**SFTP 传输也进传输历史**（含 `bastion_write` 等 AI 工具与直连人工上传/下载）。
 > 更早的 **0.4.0 要点**：**凭据管理**与「**查看密码前先验本人**」（Windows Hello → 系统密码对话框 → 本地 PIN；macOS Touch ID / 登录密码）；删除 Copilot 直连的语言模型工具（改走 MCP，现 15 个工具）。详见 [CHANGELOG](CHANGELOG.md)。
 
 
@@ -693,6 +693,39 @@ See "systemctl status myapp.service" and "journalctl -xe" for details.
 
 > 通配 Host 块（`Host prod-*`）只贡献默认值，不会生成档案；同一个别名在多个 Host 块出现时按第一次出现的导入并提示。
 
+## 云同步（WebDAV / S3 / SFTP / 导出导入）
+
+> **0.4.26 新增；当前仅 VS Code 扩展**（桌面 0.9.9 / CLI 这轮没有云同步入口；它们读的仍是 `~/.bastionshell` 里同一批文件，扩展同步下来的文件它们直接生效）。
+
+把我们自己建的配置和任务，**原样**传到**你自己的** WebDAV / S3 兼容对象存储 / SSH 服务器，或者手动导出成一个文件夹；换电脑再拉回来。**不传密码和凭据**；不用注册任何账号；不用 VS Code 的同步、同步盘或 Gist。
+
+**同步什么**（远端就是这些文件本身，手动也能看/拷走）：
+
+- 连接档案 `profiles.jsonc`（含代理、跳板机 `jump`；**不含密码**）
+- 部署任务 `deploy-tasks/*.jsonc`
+- 快捷命令 `quickCommands.jsonc`
+- 个人习惯 `habits.jsonc`、高危规则 `dangerRules.jsonc`、菜单识别 `menuHints.jsonc`、端口转发规则 `forwardRules.jsonc`
+- 我们的设置（`bastion.*`）：只同步**你手动改过**的；其中 **下载目录、代理、`~/.ssh/config` 路径、MCP 端口** 4 个跟本机有关，不跟着走
+
+**不传**：保存的密码/私钥口令、凭据清单、先验本人 PIN、MCP token/绑定、日志、操作记录、传输历史、部署报告、下载的文件。
+
+**四种方式**（命令面板：**`BastionShell: 云同步（WebDAV / S3 / SFTP / 导出导入）…`**，命令 `bastion.cloudSync` → 选一种）：
+
+1. **WebDAV**：填地址（如坚果云 / Nextcloud 的 WebDAV 链接）、用户名、密码（应用密码）；程序会在该地址下建 `bastion-sync/` 目录。
+2. **S3 兼容对象存储**：填服务地址（如 `http://127.0.0.1:9000`、`https://<账号>.r2.cloudflarestorage.com`）、Region（默认 `us-east-1`；R2 填 `auto`）、Bucket、前缀（默认 `bastion-sync`）、Access Key、Secret Key。
+3. **SFTP / SSH 到自己的服务器**：选一个现有 **direct** 档案（可以带跳板机 `jump`），填远端目录（默认 `/home/用户名/bastion-sync`）；密码/私钥/系统 agent/代理/跳板全部沿用档案，不另存凭据。
+4. **手动导出 / 导入**：导出 = 选个文件夹，生成 `bastion-sync/`（里面就是那些 `.jsonc` 文件 + `settings.json` + `README.txt`）；导入 = 选那个文件夹，选「覆盖本机」或「只补缺（只写本机没有的，已有不动、不导设置）」。
+
+**操作与规则**：
+
+- 某个方式配置好后，菜单是：**双向同步（推荐）** / **上传（本机 → 远端）** / **下载（远端 → 本机）** / 修改连接设置 / 清除这个方式的连接设置。
+- **上传** = 以本机为准镜像到远端；**下载** = 以远端为准镜像到本机；两者都会先弹窗确认，覆盖/删除前**先备份**（本机 `~/.bastionshell/backups/cloud-sync/<时间>/`，远端 `bastion-sync/backup/<时间>/`）。
+- **双向同步** = 按文件比：只有一边改了 → 传那边；两边一样 → 不动；**两边都改了 → 不覆盖、本次跳过**，弹窗问你「用本机覆盖远端 / 用远端覆盖本机 / 先不管」；删除按上次同步记录传播（一边删了、另一边没改 → 先备份再删）；首次同步两边不一样也算冲突，让你选。
+  - **换新电脑**：本机是空的时候直接点「双向同步」就行——远端的文件会自动拉下来；本机独有的文件也会直接传上去。只有**两边都有同名文件且内容不同**（或之前同步过、一边删了另一边又改了）才会弹冲突。
+- **不丢数据**：覆盖/删除前都留备份；冲突不覆盖任何一边；不做自动合并。
+- 连接信息只存本机（`globalStorage` 的 `cloud-sync.json`，不含密码；WebDAV 密码 / S3 Secret Key 存 VS Code 加密存储），**不会跟着同步出去**；SFTP 不另存凭据。
+- 只有**手动按钮**触发，不做后台自动同步；界面是命令面板里的选择框/输入框/确认弹窗，没有额外页面。
+
 ## 用系统 SSH agent（1Password / OpenSSH / Pageant）
 
 如果你把私钥放在 **1Password**（或 Windows OpenSSH agent、PuTTY 的 Pageant）里，**不用把私钥导出来**：
@@ -974,6 +1007,7 @@ ID | 名称                      | 地址          | 平台    | 组织     | �
 | `bastion.importSshConfig` | 从 `~/.ssh/config` 导入档案（只读、预览多选、同名默认跳过） |
 | `bastion.setProfileProxy` | 设置某个档案的本地代理（档案右键「设置这个档案的代理…」） |
 | `bastion.setProfileJump` | 设置/清除某个档案的跳板机（档案右键「设置这个档案的跳板机…」；列出可用的直连档案，自动排除会成环的候选） |
+| `bastion.cloudSync` | 云同步：WebDAV / S3 兼容对象存储 / SFTP 服务器 / 手动导出导入（只在扩展里；不传密码和凭据） |
 | `bastion.claimAiEndpoint` | 让 AI 连到这个窗口（切换 MCP 端点主导；点底栏「AI」那格） |
 | `bastion.monitorDetails` | 性能监控详情（点底栏 CPU / 内存 / 网络三格） |
 | `bastion.connectionDebug` | 连接调试日志（-v / -vv / -vvv）：卡在连接 / 认证 / MFA / 菜单时看「卡在哪一步、在等什么」 |
@@ -1458,7 +1492,7 @@ E2E 用例在没有测试台环境变量时**自动跳过**（`npm test` 与 CI 
 ```bash
 npm install
 npm run compile     # 只编译
-npm test            # 编译 + 跑单元测试（1170 项，其中 3 项需要测试台的自动跳过）
+npm test            # 编译 + 跑单元测试（1258 项，其中 3 项需要测试台的自动跳过）
 npm run test:only   # 不编译，直接跑已编译的测试
 npm run package     # 编译 + 打包 vsix
 ```

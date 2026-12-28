@@ -191,6 +191,35 @@ export async function ensureConnection(profile: ConnectionProfile): Promise<Shar
 }
 
 /**
+ * 云同步「临时借用」连接用：池子里现在有没有这个档案的活连接。
+ *
+ * 只读查询；不改变 ensureConnection 的复用/跳板逻辑。调用方在 ensureConnection **之前**记下结果：
+ * 之前没有 → 这条连接是本次新建的，用完后应 `dropPooledConnection` 收尾（避免同步完残留连接）；
+ * 之前就有（多半是用户已开的终端）→ 结束后不要关，留给用户继续用。
+ */
+export function hasPooledConnection(profile: ConnectionProfile): boolean {
+  return !!manager.get(profile)
+}
+
+/**
+ * 释放云同步临时新建的连接：从池子摘掉；没有活着的 shell 通道时一并 `end()`（含跳板链清理）。
+ * 池里已有 / 用户终端还挂在上面时，`forgetConnection` 只摘池不硬关，不会打断用户的终端
+ * （见 core/connectionPool.ts 的规则）。
+ */
+export function dropPooledConnection(profile: ConnectionProfile): void {
+  let r: { dropped: boolean; ended: boolean } = { dropped: false, ended: false }
+  try {
+    r = manager.forget(profile.name)
+  } catch (e) {
+    log(`释放临时同步连接失败（${profile.name}）：${(e as Error).message}`)
+    return
+  }
+  if (r.dropped) {
+    log(`已释放临时同步连接（${profile.name}）${r.ended ? '' : '（仍有终端在使用，保留连接）'}`)
+  }
+}
+
+/**
  * 连接断了以后，把它上面的会话全部收尾。
  *
  * 为什么必须主动做：断线时 shell 通道不一定发 `close`（TCP reset 时 ssh2 常常只发 client 级 close），

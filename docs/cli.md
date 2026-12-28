@@ -120,6 +120,7 @@ BASTIONSHELL_DEBUG=vvv bastionshell serve xzt # 环境变量等价
 | 传输期键盘锁 / zmodem rz-sz | ✅ | 键盘锁 ❌；`rz`/`sz` 在 `ui` 模式 ✅（桌面终端那条 WS，文件落在 `~/Downloads/BastionShell`），`serve` 的网页终端 ❌ |
 | 部署任务 / 端口转发 | ✅ | **部署任务**：`ui` 模式（= 桌面版，HTTP `/api/deploy/*` + 共享 `deploy-tasks`/`deploy-reports`）✅；独立 CLI 子命令 ❌（`0.4.23` 起）。**端口转发**：`ui` 模式 ✅。目录/大文件：打包 `tar`/`zip` 走 SFTP/rz 或部署任务（rsync 已在 0.4.24 移除） |
 | 跳板机（`jump` / ProxyJump） | ✅ 扩展 0.4.25（`jump` 引用现有 direct 档案、多跳、ssh-config ProxyJump 导入） | ❌ 暂未支持（0.4.24 及桌面 0.9.9）：共享 profiles 里的 `jump` 字段保留，但 CLI/桌面会直连目标 host；后续版本对齐 |
+| 云同步 | ✅ 扩展 0.4.26（WebDAV / S3 兼容 / SFTP / 手动导出导入；原样传配置+设置，不含密码凭据） | ❌ 暂未支持（0.4.26 及桌面 0.9.9）；桌面/CLI 读同一批 `~/.bastionshell` 文件，扩展同步下来的文件直接生效 |
 | 凭据存储 | SecretStorage | **不落盘**：密钥认证，或每次问密码（桌面把 DPAPI 密码经 stdin 交给 `ui` 进程，也只在内存里） |
 | 共享文件 | `~/.bastionshell/*`（profiles / habits / 账本） | 同一份 ✅ |
 
