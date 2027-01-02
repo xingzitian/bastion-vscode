@@ -630,12 +630,59 @@ test('GET /api/ssh-config/candidates：候选字段/跳过原因/existingNames�
     assert.equal(r.body.skipped[0].name, 'via-jump')
     assert.equal(r.body.skipped[0].alias, 'via-jump')
     assert.equal(r.body.skipped[0].reason, 'proxy')
-    assert.match(r.body.skipped[0].detail, /ProxyJump jumphost/)
+    assert.match(r.body.skipped[0].detail, /ProxyJump.*jumphost/)
     assert.ok(Array.isArray(r.body.warnings))
 
     // 只读：不写 profiles.jsonc、不改 ~/.ssh/config
     assert.equal(fs.existsSync(path.join(sharedDir, 'profiles.jsonc')), false, '候选路由绝不能写档案')
     assert.equal(fs.readFileSync(cfgFile, 'utf8'), CONFIG_TEXT)
+  })
+})
+
+test('GET /api/ssh-config/candidates：解析 ProxyJump（同文件多跳 + 现有档案跳板），ProxyCommand 仍跳过', async () => {
+  const jumpCfg = [
+    'Host bastion-hop',
+    '  HostName 10.0.0.1',
+    '  User ops',
+    '',
+    'Host mid-hop',
+    '  HostName 10.0.0.2',
+    '  User ops',
+    '  ProxyJump bastion-hop',
+    '',
+    'Host app-intranet',
+    '  HostName 10.0.0.99',
+    '  User deploy',
+    '  ProxyJump mid-hop',
+    '',
+    'Host via-existing',
+    '  HostName 10.0.0.88',
+    '  User deploy',
+    '  ProxyJump saved-jump',
+    '',
+    'Host cmd-proxy',
+    '  HostName 10.0.0.77',
+    '  ProxyCommand ssh -W %h:%p gateway',
+    ''
+  ].join('\n')
+  fs.mkdirSync(sshDir, { recursive: true })
+  fs.writeFileSync(cfgFile, jumpCfg)
+  const ctx = makeCtx([profile('saved-jump', { host: '192.168.1.1', username: 'jump' })])
+  await withServer(handleMiscRoute, ctx, async (base) => {
+    const r = await request(base, '/api/ssh-config/candidates?path=' + encodeURIComponent(cfgFile))
+    assert.equal(r.status, 200)
+    assert.equal(r.body.ok, true)
+    const byName = new Map<string, any>(r.body.candidates.map((c: any) => [c.name, c]))
+    assert.equal(byName.get('bastion-hop')?.jump, undefined)
+    assert.equal(byName.get('mid-hop')?.jump, 'bastion-hop')
+    assert.equal(byName.get('app-intranet')?.jump, 'mid-hop')
+    assert.ok(byName.get('app-intranet')?.notes.some((n: string) => /经跳板机 bastion-hop → mid-hop/.test(n)))
+    assert.equal(byName.get('via-existing')?.jump, 'saved-jump')
+    assert.ok(byName.get('via-existing')?.notes.some((n: string) => /经跳板机 saved-jump/.test(n)))
+    assert.equal(r.body.skipped.length, 1)
+    assert.equal(r.body.skipped[0].name, 'cmd-proxy')
+    assert.equal(r.body.skipped[0].reason, 'proxy')
+    assert.match(r.body.skipped[0].detail, /ProxyCommand/)
   })
 })
 

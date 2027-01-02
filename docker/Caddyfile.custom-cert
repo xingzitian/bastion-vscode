@@ -1,0 +1,29 @@
+{
+	auto_https disable_certs
+}
+
+https://\{$MCP_DOMAIN\} {
+	tls /etc/caddy/certs/fullchain.pem /etc/caddy/certs/privkey.pem
+
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		-Server
+	}
+
+	@allowed path /mcp /healthz /ui /ui/*
+	handle @allowed {
+		reverse_proxy bastionshell:39311 {
+			flush_interval -1
+			header_up X-Forwarded-Proto {scheme}
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	handle {
+		respond "Not Found" 404
+	}
+}

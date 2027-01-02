@@ -41,6 +41,8 @@ export interface TermServerOptions {
   token: string
   /** 0 = 让系统分配 */
   port?: number
+  /** 监听地址（默认 127.0.0.1；Docker 对外提供网页终端时可传 0.0.0.0） */
+  bindHost?: string
   /** 会话名（页面标题） */
   title: string
   log?: (msg: string) => void
@@ -327,13 +329,14 @@ export async function startTermServer(opts: TermServerOptions): Promise<TermServ
     })
   })
 
+  const bindHost = (opts.bindHost ?? '').trim() || '127.0.0.1'
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject)
-    server.listen(opts.port ?? 0, '127.0.0.1', () => resolve())
+    server.listen(opts.port ?? 0, bindHost, () => resolve())
   })
   const addr = server.address()
   const port = typeof addr === 'object' && addr ? addr.port : 0
-  const url = `http://127.0.0.1:${port}/term?token=${encodeURIComponent(token)}`
+  const url = `http://${bindHost}:${port}/term?token=${encodeURIComponent(token)}`
   log(`网页终端：${url}`)
 
   return {

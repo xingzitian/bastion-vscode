@@ -25,6 +25,13 @@ bastionshell serve xzt
 
 # ③ 跑一条就走（脚本 / CI）
 bastionshell run xzt --exec "systemctl status nginx"
+
+# ④ 云同步（WebDAV / S3 兼容 / SFTP / 手动快照导出导入）
+bastionshell sync status
+bastionshell sync config webdav --url https://dav.example.com/dav --username alice
+bastionshell sync both webdav            # 双向同步（冲突不覆盖，退出码 3）
+bastionshell sync export ./backup-dir    # 导出快照到 ./backup-dir/bastion-sync/
+bastionshell sync import ./backup-dir --mode overwrite
 ```
 
 `serve` 还可以一次连多条（**共用一个 MCP 端点**）：
@@ -119,8 +126,8 @@ BASTIONSHELL_DEBUG=vvv bastionshell serve xzt # 环境变量等价
 | 行动面板 | ✅ 右侧停靠 / 独立网页 | ✅ `/ui`（可按会话筛） |
 | 传输期键盘锁 / zmodem rz-sz | ✅ | 键盘锁 ❌；`rz`/`sz` 在 `ui` 模式 ✅（桌面终端那条 WS，文件落在 `~/Downloads/BastionShell`），`serve` 的网页终端 ❌ |
 | 部署任务 / 端口转发 | ✅ | **部署任务**：`ui` 模式（= 桌面版，HTTP `/api/deploy/*` + 共享 `deploy-tasks`/`deploy-reports`）✅；独立 CLI 子命令 ❌（`0.4.23` 起）。**端口转发**：`ui` 模式 ✅。目录/大文件：打包 `tar`/`zip` 走 SFTP/rz 或部署任务（rsync 已在 0.4.24 移除） |
-| 跳板机（`jump` / ProxyJump） | ✅ 扩展 0.4.25（`jump` 引用现有 direct 档案、多跳、ssh-config ProxyJump 导入） | ❌ 暂未支持（0.4.24 及桌面 0.9.9）：共享 profiles 里的 `jump` 字段保留，但 CLI/桌面会直连目标 host；后续版本对齐 |
-| 云同步 | ✅ 扩展 0.4.26（WebDAV / S3 兼容 / SFTP / 手动导出导入；原样传配置+设置，不含密码凭据） | ❌ 暂未支持（0.4.26 及桌面 0.9.9）；桌面/CLI 读同一批 `~/.bastionshell` 文件，扩展同步下来的文件直接生效 |
+| 跳板机（`jump` / ProxyJump） | ✅ 扩展 0.4.25（`jump` 引用现有 direct 档案、多跳、ssh-config ProxyJump 导入） | ✅ **已对齐**：`run` / `connect` / `serve` / `ui`（含 WS `control`、部署引擎、性能监控、`/api/ssh-config/candidates` ProxyJump 解析、SFTP 云同步）均支持 `jump` 多跳链与 `aliases` 别名，每跳独立认证与 `known_hosts` 校验，仅根跳板走代理 |
+| 云同步 | ✅ 扩展 0.4.26（WebDAV / S3 兼容 / SFTP / 手动导出导入；原样传配置+设置，不含密码凭据） | ✅ **已对齐**：独立命令 `bastionshell sync <status\|config\|test\|both\|upload\|download\|export\|import>` + `ui` 路由 `/api/cloud-sync/*`；同步 `~/.bastionshell/` 6 个根文件 + `deploy-tasks/*.json(c)`（密码/Secret 不落盘，与扩展共用同一远端时自动忽略 `settings.json` 不误删） |
 | 凭据存储 | SecretStorage | **不落盘**：密钥认证，或每次问密码（桌面把 DPAPI 密码经 stdin 交给 `ui` 进程，也只在内存里） |
 | 共享文件 | `~/.bastionshell/*`（profiles / habits / 账本） | 同一份 ✅ |
 

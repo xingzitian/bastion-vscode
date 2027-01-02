@@ -13,7 +13,14 @@
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { newMcpToken, startMcpHttpServer, type McpHttpHandle } from '../core/mcpServer'
+import {
+  newMcpToken,
+  startMcpHttpServer,
+  type McpClientToken,
+  type McpHttpHandle,
+  type McpScope,
+  type McpTlsOptions
+} from '../core/mcpServer'
 import { MCP_TOOL_DEFS } from '../core/mcpTools'
 import { loadActionRecords } from '../core/actionLedgerIo'
 import type { CliHost } from './host'
@@ -45,14 +52,83 @@ function reusedToken(file: string): string | undefined {
   }
 }
 
+export interface CliTlsFiles {
+  certFile: string
+  keyFile: string
+  caFile?: string
+}
+
+/**
+ * 解析环境变量 / 参数传入的额外客户端令牌（支持两种格式）：
+ *   1. JSON 数组：`[{"label":"readonly-ci","scope":"observer","token":"..."}]`
+ *   2. 逗号分隔简写：`readonly-ci:observer:<token>,ops:operator:<token2>`
+ */
+export function parseCliMcpClients(raw: string | undefined): McpClientToken[] {
+  const text = (raw ?? '').trim()
+  if (!text) return []
+  const validScope = (s: unknown): McpScope | undefined =>
+    s === 'observer' || s === 'operator' || s === 'full' ? s : undefined
+  if (text.startsWith('[')) {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(text)
+    } catch (e) {
+      throw new Error(`BASTIONSHELL_MCP_CLIENTS / --clients 不是合法 JSON：${(e as Error).message}`)
+    }
+    if (!Array.isArray(parsed)) throw new Error('BASTIONSHELL_MCP_CLIENTS / --clients 必须是 JSON 数组')
+    const out: McpClientToken[] = []
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue
+      const o = item as Record<string, unknown>
+      const label = typeof o.label === 'string' ? o.label.trim() : ''
+      const token = typeof o.token === 'string' ? o.token.trim() : ''
+      const scope = validScope(o.scope)
+      if (!label || !token || !scope) {
+        throw new Error(`无效的客户端令牌项（需要 label / token 与 scope=observer|operator|full）：${JSON.stringify(item)}`)
+      }
+      out.push({ label, scope, token })
+    }
+    return out
+  }
+  const out: McpClientToken[] = []
+  for (const part of text.split(',').map((s) => s.trim()).filter(Boolean)) {
+    const segs = part.split(':')
+    if (segs.length < 3) {
+      throw new Error(`无效的客户端令牌简写「${part}」（格式：label:observer|operator|full:token）`)
+    }
+    const label = segs[0].trim()
+    const scope = validScope(segs[1].trim())
+    const token = segs.slice(2).join(':').trim()
+    if (!label || !scope || !token) {
+      throw new Error(`无效的客户端令牌简写「${part}」（scope 必须为 observer / operator / full）`)
+    }
+    out.push({ label, scope, token })
+  }
+  return out
+}
+
 export interface StartCliMcpOptions {
   host: CliHost
   version: string
   profileName: string
   sessionId: string
   log?: (msg: string) => void
+  /** 监听地址（默认 127.0.0.1；Docker 对外暴露时设为 0.0.0.0） */
+  bindHost?: string
   /** 0/省略 = 系统分配 */
   port?: number
+  /** 严格端口：被占直接报错，不退回随机端口（容器固定端口用） */
+  strictPort?: boolean
+  /** 显式固定主令牌（如 BASTIONSHELL_MCP_TOKEN）；未传时复用端点文件或随机生成 */
+  token?: string
+  /** 额外签发的多客户端受限令牌（observer / operator / full） */
+  clients?: McpClientToken[]
+  /** 原生 TLS 证书文件（cert + key）；不传则走 HTTP（或由前端 Caddy/Nginx 反代 TLS） */
+  tls?: CliTlsFiles
+  /** 对外域名地址（如 https://mcp.example.com）；用于端点文件与日志打印 */
+  publicUrl?: string
+  /** /healthz 附带状态 */
+  healthInfo?: () => Record<string, unknown>
   /** 端点文件（默认 mcp-cli.json） */
   endpointFile?: string
   /** 强制新 token（默认会复用已有文件里的 token） */
@@ -71,14 +147,29 @@ export async function startCliMcp(opts: StartCliMcpOptions): Promise<CliMcp> {
   const log = opts.log ?? (() => undefined)
   const file = opts.endpointFile?.trim() || cliMcpFile()
   const legacy = path.basename(file).toLowerCase() === 'mcp.json'
-  const token = (!opts.freshToken && reusedToken(file)) || newMcpToken()
+  const explicitToken = (opts.token ?? '').trim()
+  const token = explicitToken || (!opts.freshToken && reusedToken(file)) || newMcpToken()
+  const bindHost = (opts.bindHost ?? '').trim() || '127.0.0.1'
+
+  let tls: McpTlsOptions | undefined
+  if (opts.tls) {
+    const cert = fs.readFileSync(opts.tls.certFile)
+    const key = fs.readFileSync(opts.tls.keyFile)
+    const ca = opts.tls.caFile ? fs.readFileSync(opts.tls.caFile) : undefined
+    tls = { cert, key, ...(ca ? { ca } : {}) }
+  }
 
   const handle: McpHttpHandle = await startMcpHttpServer({
     api: opts.host.api(),
     defs: MCP_TOOL_DEFS,
     token,
+    clients: opts.clients,
     port: opts.port ?? 0,
-    host: '127.0.0.1',
+    strictPort: opts.strictPort,
+    host: bindHost,
+    tls,
+    publicUrl: opts.publicUrl,
+    healthInfo: opts.healthInfo,
     serverName: 'bastionshell-cli',
     serverVersion: opts.version,
     log,

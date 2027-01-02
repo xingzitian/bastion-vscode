@@ -16,6 +16,8 @@ import type { Client } from 'ssh2'
 import { appendActionRecord } from '../core/actionLedgerIo'
 import { recordFromJob } from '../core/actionLedger'
 import { summarizeCommand, normalizeWhy } from '../core/commandSummary'
+import { readJsonFile } from '../core/config'
+import { buildDangerRules, describeDanger, findDangerous, type DangerRule, type DangerRulesOverride } from '../core/danger'
 import type { ExecJob } from '../core/execJobs'
 import type { ExecResponse } from '../core/execResult'
 import type { McpSessionApi } from '../core/mcpTools'
@@ -42,9 +44,20 @@ export interface CliHostOptions {
    * 由宿主的 main 注入：它才知道密码表、指纹策略、日志。
    */
   connectSession?: (profileName: string) => Promise<CliSessionEntry>
+  /** 自定义高危规则读取器（默认读内置 + 共享 ~/.bastionshell/dangerRules.jsonc） */
+  dangerRules?: () => DangerRule[]
   version: string
   log?: (msg: string) => void
   now?: () => number
+}
+
+function loadCliDangerRules(): DangerRule[] {
+  const override = readJsonFile<DangerRulesOverride>(
+    'dangerRules.jsonc',
+    {},
+    (v): v is DangerRulesOverride => typeof v === 'object' && v !== null && !Array.isArray(v)
+  )
+  return buildDangerRules(override)
 }
 
 type JobState = ExecJob['state']
@@ -391,6 +404,16 @@ export class CliHost {
     return this.opts.sessions.map((s) => ({ id: s.id, name: s.profile.name }))
   }
 
+  /** 活跃（未关闭）会话数（/healthz 用） */
+  activeSessionCount(): number {
+    return this.opts.sessions.filter((s) => !s.session.isClosed).length
+  }
+
+  /** 登记的会话总数（含已关闭，/healthz 用） */
+  totalSessionCount(): number {
+    return this.opts.sessions.length
+  }
+
   api(): McpSessionApi {
     const self = this
     const sessions = this.opts.sessions
@@ -429,7 +452,9 @@ export class CliHost {
         const list = loadProfiles()
         return [
           `连接档案（${list.length} 条，来自共享 profiles.jsonc）：`,
-          ...list.map((p) => `- ${p.name}：${p.username}@${p.host}:${p.port}（${p.mode}）`),
+          ...list.map(
+            (p) => `- ${p.name}：${p.username}@${p.host}:${p.port}（${p.mode}${p.jump ? `，跳板 ${p.jump}` : ''}）`
+          ),
           '',
           `本进程已连：${sessions.map((s) => `${s.id}=${s.profile.name}`).join('、')}（换档案请重开进程）`
         ].join('\n')
@@ -450,8 +475,27 @@ export class CliHost {
 
       async exec(input) {
         if (!input?.command) return { text: '错误：需要 command', isError: true }
+        const rules = self.opts.dangerRules ? self.opts.dangerRules() : loadCliDangerRules()
+        const hits = findDangerous(input.command, rules)
+        if (hits.length > 0) {
+          const reason = describeDanger(hits)
+          self.opts.log?.(`已拦截高危命令：${reason}｜${input.command}`)
+          return {
+            text:
+              `已拦截高危命令（CLI MCP 拒绝执行）：${reason}\n` +
+              `命令：${input.command}\n` +
+              `如确需执行，请由人工在终端确认，或在 ~/.bastionshell/dangerRules.jsonc 调整规则。`,
+            isError: true
+          }
+        }
         const e = self.resolve(input)
         if ('error' in e) return { text: e.error, isError: true }
+        if (e.session.isClosed) {
+          return {
+            text: `会话 ${e.id}（${e.profile.name}）已断开，请先用 bastion_connect 重新连接。`,
+            isError: true
+          }
+        }
         if (input.mode === 'interactive') {
           e.session.write(input.command + '\r')
           return { text: `已发送（interactive，不等结果）：${input.command}（会话 ${e.id}）` }
@@ -574,7 +618,8 @@ export class CliHost {
       async habits(input) {
         const { getHabits, habitsForAI, appendHabit, setPrivilege, isPrivilegeMode } = await import('../core/habits')
         const action = (input?.action ?? 'read').toLowerCase()
-        const target = (input?.profile ?? '').trim() || sessions[0].profile.name
+        const target = (input?.profile ?? '').trim() || sessions[0]?.profile.name || ''
+        if (!target) return '错误：当前没有会话，请传 profile（档案名）'
         if (action === 'read') {
           const h = getHabits()
           return [`档案「${target}」的个人习惯（只读展示）：`, habitsForAI(target)].join('\n')

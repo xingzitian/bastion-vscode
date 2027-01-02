@@ -1,0 +1,32 @@
+# 模式 1：自动 HTTPS（Let's Encrypt / ZeroSSL 自动申请并续期证书）
+# 前提：MCP_DOMAIN 的 DNS A/AAAA 记录指向本机，且 80 / 443 端口可从公网访问。
+
+{
+	email {$ACME_EMAIL}
+}
+
+{$MCP_DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		-Server
+	}
+
+	# MCP 端点 + SSE 长连接（flush_interval -1 确保 subscriptions/listen 与 /ui/stream 实时推送不缓冲）
+	@allowed path /mcp /healthz /ui /ui/*
+	handle @allowed {
+		reverse_proxy bastionshell:39311 {
+			flush_interval -1
+			header_up X-Forwarded-Proto {scheme}
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	# 其余路径全部拒绝，缩小暴露面
+	handle {
+		respond "Not Found" 404
+	}
+}

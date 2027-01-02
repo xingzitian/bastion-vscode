@@ -29,6 +29,7 @@ import type { DeployRun, HostResult, RunStageInfo, StepResult } from '../core/de
 import { buildDangerRules, describeDanger, findDangerousIn, type DangerHit, type DangerRule, type DangerRulesOverride } from '../core/danger'
 import { readJsonFile } from '../core/config'
 import { detectPrompt, resolveMenuHints, type MenuHints } from '../core/menu'
+import { resolveJumpChain } from '../core/jumpChain'
 import { isMarkerSafe } from '../core/screen'
 import type { OverwriteMode } from '../core/zmodem'
 import type { EngineProfile } from './profiles'
@@ -52,11 +53,16 @@ export interface PreparedDeployTask {
   warnings: string[]
 }
 
-/** 在 CLI 档案表里按名字找档案（忽略大小写；任务里的 profile 必须和 profiles.jsonc 的 name 一致） */
+/** 在 CLI 档案表里按名字（或别名）找档案：精确 name → 忽略大小写 name → 别名（忽略大小写） */
 export function findEngineProfile(profiles: readonly EngineProfile[], name: string | undefined): EngineProfile | undefined {
-  const key = (name ?? '').trim().toLowerCase()
+  const raw = (name ?? '').trim()
+  const key = raw.toLowerCase()
   if (!key) return undefined
-  return profiles.find((p) => p.name.trim().toLowerCase() === key)
+  return (
+    profiles.find((p) => p.name.trim() === raw) ??
+    profiles.find((p) => p.name.trim().toLowerCase() === key) ??
+    profiles.find((p) => (p.aliases ?? []).some((a) => a.trim().toLowerCase() === key))
+  )
 }
 
 /**
@@ -78,6 +84,13 @@ export function prepareDeployTask(
     if (!profile) {
       errors.push(`阶段 ${stage.no}「${stage.name}」：找不到连接档案「${stage.profileId}」`)
       continue
+    }
+    if (profile.jump?.trim()) {
+      const jumpRes = resolveJumpChain(profile, profiles)
+      if (jumpRes.error) {
+        errors.push(`阶段 ${stage.no}「${stage.name}」：${jumpRes.error}`)
+        continue
+      }
     }
     const targets = stageTargets(stage, profile)
     if (targets.length === 0) {

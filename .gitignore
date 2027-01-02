@@ -37,3 +37,9 @@ downloads/
 # 构建产物不入库的只有编译中间物（如果有）。
 native/*-tmp
 native/.build/
+
+# Docker 运行时敏感数据（令牌 / SSL 证书 / 挂载的 SSH 私钥与配置）
+.env
+docker/.env
+docker/certs/
+docker/data/

@@ -1,0 +1,76 @@
+# BastionShell 常驻 MCP（Docker Compose + Caddy 域名 HTTPS 反代）
+#
+# 快速开始：
+#   1. cp docker/.env.example .env  并填写 MCP_DOMAIN 与 BASTIONSHELL_MCP_TOKEN
+#   2. 准备配置文件与私钥（见 .env 里的 BASTION_CONFIG_DIR / BASTION_SSH_DIR）
+#   3. 自动签发 Let's Encrypt 证书：docker compose up -d --build
+#      自有 SSL 证书：把 fullchain.pem / privkey.pem 放进 ./docker/certs/，
+#                     在 .env 设 CADDYFILE=./docker/Caddyfile.custom-cert，再 docker compose up -d --build
+#
+# 如果不想跑 Caddy、想单容器原生直出 HTTPS，请看 docker-compose.direct-tls.yml。
+
+services:
+  bastionshell:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: bastionshell-mcp
+    restart: unless-stopped
+    environment:
+      BASTIONSHELL_DAEMON: "1"
+      BASTIONSHELL_NO_TERM: "1"
+      BASTIONSHELL_HOST: "0.0.0.0"
+      BASTIONSHELL_MCP_PORT: "39311"
+      BASTIONSHELL_STRICT_PORT: "1"
+      BASTIONSHELL_MCP_TOKEN: "${BASTIONSHELL_MCP_TOKEN:?请在 .env 里设置强随机主令牌 BASTIONSHELL_MCP_TOKEN}"
+      BASTIONSHELL_MCP_CLIENTS: "${BASTIONSHELL_MCP_CLIENTS:-}"
+      BASTIONSHELL_PUBLIC_URL: "https://${MCP_DOMAIN:?请在 .env 里设置域名 MCP_DOMAIN}/mcp"
+      BASTIONSHELL_PROXY: "${BASTIONSHELL_PROXY:-}"
+      BASTIONSHELL_DEBUG: "${BASTIONSHELL_DEBUG:-}"
+      BASTIONSHELL_OVERWRITE: "${BASTIONSHELL_OVERWRITE:-skip}"
+      # known_hosts 放在可写的配置目录里，这样 .ssh 私钥目录可以继续保持 :ro 只读
+      BASTIONSHELL_KNOWN_HOSTS: "${BASTIONSHELL_KNOWN_HOSTS:-/home/bastion/.bastionshell/known_hosts}"
+      BASTIONSHELL_HOST_KEY: "${BASTIONSHELL_HOST_KEY:-known_hosts}"
+      # 如使用密码认证档案，可把密码表 JSON 挂到只读路径并设置下面变量（不落入 profiles.jsonc）
+      BASTIONSHELL_PASSWORDS_FILE: "${BASTIONSHELL_PASSWORDS_FILE:-}"
+    volumes:
+      # 共享配置目录（profiles.jsonc / dangerRules.jsonc / habits.jsonc / deploy-tasks / action-ledger.jsonl）
+      - "${BASTION_CONFIG_DIR:-./docker/data/bastionshell}:/home/bastion/.bastionshell"
+      # SSH 私钥与 known_hosts（若要允许首次连接自动写入 known_hosts，去掉 :ro 或单独挂 known_hosts）
+      - "${BASTION_SSH_DIR:-./docker/data/ssh}:/home/bastion/.ssh:ro"
+    # 容器内仅对同网络 Caddy 暴露，不把明文 HTTP 暴露给公网
+    expose:
+      - "39311"
+    networks:
+      - mcp-net
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: bastionshell-caddy
+    restart: unless-stopped
+    depends_on:
+      bastionshell:
+        condition: service_healthy
+    environment:
+      MCP_DOMAIN: "${MCP_DOMAIN:?请在 .env 里设置域名 MCP_DOMAIN}"
+      ACME_EMAIL: "${ACME_EMAIL:-}"
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      # 默认 ./docker/Caddyfile（自动 Let's Encrypt）；自有证书改为 ./docker/Caddyfile.custom-cert
+      - "${CADDYFILE:-./docker/Caddyfile}:/etc/caddy/Caddyfile:ro"
+      # 自有证书目录（放入 fullchain.pem 与 privkey.pem；自动证书模式下为空目录也不影响）
+      - "${SSL_CERTS_DIR:-./docker/certs}:/etc/caddy/certs:ro"
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - mcp-net
+
+networks:
+  mcp-net:
+    driver: bridge
+
+volumes:
+  caddy_data:
+  caddy_config:

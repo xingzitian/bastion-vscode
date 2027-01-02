@@ -230,6 +230,7 @@ export async function runPreparedTasks(
     deps.transport ??
     createDeployTransport({
       secrets: ctx.secrets,
+      profiles: ctx.profiles,
       proxy: ctx.proxy,
       log: (m) => log(m),
       hostKey: ctx.hostKey,

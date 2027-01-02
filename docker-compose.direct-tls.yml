@@ -1,0 +1,43 @@
+# 单容器原生 HTTPS 模式（不启动 Caddy，Node 进程直接加载 SSL 证书对外提供 HTTPS MCP）
+#
+# 适用场景：
+#   - 已有现成 SSL 证书（云厂商签发 / 企业内网 CA / 自签证书），只想跑单个容器；
+#   - 80/443 端口已被宿主机其它服务占用，想直接用自定义 HTTPS 端口（默认 39311）。
+#
+# 用法：
+#   1. cp docker/.env.example .env  并设置 MCP_DOMAIN、BASTIONSHELL_MCP_TOKEN
+#   2. 把证书放入 ./docker/certs/fullchain.pem 和 ./docker/certs/privkey.pem
+#   3. docker compose -f docker-compose.direct-tls.yml up -d --build
+
+services:
+  bastionshell:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: bastionshell-mcp-tls
+    restart: unless-stopped
+    environment:
+      BASTIONSHELL_DAEMON: "1"
+      BASTIONSHELL_NO_TERM: "1"
+      BASTIONSHELL_HOST: "0.0.0.0"
+      BASTIONSHELL_MCP_PORT: "39311"
+      BASTIONSHELL_STRICT_PORT: "1"
+      BASTIONSHELL_MCP_TOKEN: "${BASTIONSHELL_MCP_TOKEN:?请在 .env 里设置强随机主令牌 BASTIONSHELL_MCP_TOKEN}"
+      BASTIONSHELL_MCP_CLIENTS: "${BASTIONSHELL_MCP_CLIENTS:-}"
+      BASTIONSHELL_PUBLIC_URL: "https://${MCP_DOMAIN:?请在 .env 里设置域名 MCP_DOMAIN}:${DIRECT_TLS_PORT:-39311}/mcp"
+      BASTIONSHELL_TLS_CERT: "/etc/bastionshell/certs/fullchain.pem"
+      BASTIONSHELL_TLS_KEY: "/etc/bastionshell/certs/privkey.pem"
+      BASTIONSHELL_TLS_CA: "${BASTIONSHELL_TLS_CA:-}"
+      BASTIONSHELL_PROXY: "${BASTIONSHELL_PROXY:-}"
+      BASTIONSHELL_DEBUG: "${BASTIONSHELL_DEBUG:-}"
+      BASTIONSHELL_OVERWRITE: "${BASTIONSHELL_OVERWRITE:-skip}"
+      # known_hosts 放在可写的配置目录里，这样 .ssh 私钥目录可以继续保持 :ro 只读
+      BASTIONSHELL_KNOWN_HOSTS: "${BASTIONSHELL_KNOWN_HOSTS:-/home/bastion/.bastionshell/known_hosts}"
+      BASTIONSHELL_HOST_KEY: "${BASTIONSHELL_HOST_KEY:-known_hosts}"
+      BASTIONSHELL_PASSWORDS_FILE: "${BASTIONSHELL_PASSWORDS_FILE:-}"
+    ports:
+      - "${DIRECT_TLS_BIND:-0.0.0.0}:${DIRECT_TLS_PORT:-39311}:39311"
+    volumes:
+      - "${BASTION_CONFIG_DIR:-./docker/data/bastionshell}:/home/bastion/.bastionshell"
+      - "${BASTION_SSH_DIR:-./docker/data/ssh}:/home/bastion/.ssh:ro"
+      - "${SSL_CERTS_DIR:-./docker/certs}:/etc/bastionshell/certs:ro"

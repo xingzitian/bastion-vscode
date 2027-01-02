@@ -93,6 +93,8 @@ export interface MonitorConnectOptions {
   log?: (msg: string) => void
   hostKey?: 'known_hosts' | 'strict' | 'off'
   knownHostsFile?: string
+  profiles?: readonly EngineProfile[]
+  hopSecret?: (hop: EngineProfile) => Promise<string | undefined> | string | undefined
 }
 
 /** 建独立连接（默认 `connectProfile`；测试注入假实现） */
@@ -101,14 +103,16 @@ export type MonitorConnector = (
   opts: MonitorConnectOptions
 ) => Promise<{ client: MonitorClient }>
 
-/** 默认连接器：与 CLI 其它命令同一套（known_hosts 默认；--proxy 覆盖档案 proxy） */
+/** 默认连接器：与 CLI 其它命令同一套（known_hosts 默认；--proxy 覆盖档案 proxy；支持跳板机） */
 const defaultConnector: MonitorConnector = async (profile, opts) => {
   const conn = await connectProfile(profile, {
     password: opts.password,
     proxy: opts.proxy,
     log: opts.log,
     hostKey: opts.hostKey ?? 'known_hosts',
-    knownHostsFile: opts.knownHostsFile
+    knownHostsFile: opts.knownHostsFile,
+    profiles: opts.profiles,
+    hopSecret: opts.hopSecret
   })
   return { client: conn.client as unknown as MonitorClient }
 }
@@ -116,6 +120,8 @@ const defaultConnector: MonitorConnector = async (profile, opts) => {
 export interface MonitorRequestCtx {
   /** 取档案密码/口令（ExtraRouteCtx.secrets） */
   secrets: (profileName: string) => Promise<string>
+  /** 全部连接档案（用于解析跳板机 `profile.jump`） */
+  profiles?: readonly EngineProfile[]
   /** CLI `--proxy`（覆盖档案 proxy；没传按档案 proxy） */
   proxy?: string
   /** CLI `--host-key`（默认 known_hosts：首次记录、之后必须一致） */
@@ -148,13 +154,15 @@ export interface MonitorService {
 
 // ───────────────────────── 纯函数（可单测） ─────────────────────────
 
-/** 按档案名找档案：精确 name → 忽略大小写 name → host（与 engine/profiles.findProfile 同款） */
+/** 按档案名找档案：精确 name → 忽略大小写 name → 别名 → host（与 engine/profiles.findProfile 同款） */
 export function findMonitorProfile(profiles: EngineProfile[], name: string): EngineProfile | undefined {
-  const want = (name ?? '').trim().toLowerCase()
+  const raw = (name ?? '').trim()
+  const want = raw.toLowerCase()
   if (!want) return undefined
   return (
-    profiles.find((p) => p.name === name.trim()) ??
+    profiles.find((p) => p.name === raw) ??
     profiles.find((p) => p.name.toLowerCase() === want) ??
+    profiles.find((p) => (p.aliases ?? []).some((a) => a.toLowerCase() === want)) ??
     profiles.find((p) => p.host.toLowerCase() === want)
   )
 }
@@ -322,7 +330,19 @@ export function createMonitorService(deps: MonitorServiceDeps = {}): MonitorServ
           proxy: ctx.proxy,
           log,
           hostKey: ctx.hostKey ?? 'known_hosts',
-          knownHostsFile: ctx.knownHostsFile
+          knownHostsFile: ctx.knownHostsFile,
+          ...(ctx.profiles ? { profiles: ctx.profiles } : {}),
+          ...(profile.jump?.trim()
+            ? {
+                hopSecret: async (hop) => {
+                  try {
+                    return (await ctx.secrets(hop.name)) || undefined
+                  } catch {
+                    return undefined
+                  }
+                }
+              }
+            : {})
         })
         st = { client: conn.client, prev: null, prevAt: 0, released: false }
         states.set(key, st)

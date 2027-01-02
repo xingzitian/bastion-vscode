@@ -68,6 +68,8 @@ export interface SshConfigCandidate {
   authMethod: 'password' | 'key'
   privateKeyPath?: string
   aliases?: string[]
+  /** ProxyJump 解析得到的跳板机档案名（0.4.27 与扩展 0.4.25 对齐） */
+  jump?: string
   mode: 'direct'
   /** 与现有档案同名（忽略大小写）→ 桌面导入预览默认不勾 */
   existing: boolean
@@ -129,6 +131,7 @@ export function buildSshConfigCandidates(
       authMethod: h.profile.authMethod,
       ...(h.profile.privateKeyPath ? { privateKeyPath: h.profile.privateKeyPath } : {}),
       ...(h.profile.aliases && h.profile.aliases.length > 0 ? { aliases: h.profile.aliases } : {}),
+      ...(h.profile.jump ? { jump: h.profile.jump } : {}),
       mode: 'direct',
       existing: existingLower.has(h.profile.name.toLowerCase()),
       notes: [authNote, ...(aliasNote ? [aliasNote] : []), ...h.notes]
@@ -154,15 +157,27 @@ export function buildSshConfigCandidates(
   }
 }
 
-/** 处理 `GET /api/ssh-config/candidates?path=`（只读；返回 [HTTP 状态码, body]） */
+/** 处理 `GET /api/ssh-config/candidates?path=`（只读；返回 [HTTP 状态码, body]；开启 ProxyJump 解析） */
 export function handleSshConfigCandidates(
   rawPath: string | null | undefined,
-  profiles: Array<Pick<EngineProfile, 'name'>>,
+  profiles: Array<Pick<EngineProfile, 'name'> & Partial<Pick<EngineProfile, 'host' | 'port' | 'username' | 'mode' | 'jump' | 'aliases'>>>,
   defaultPath: () => string = defaultSshConfigPath
 ): { status: number; body: SshConfigCandidatesResponse } {
   const filePath = resolveSshConfigPath(rawPath, defaultPath)
   // 只读解析：不写 ~/.ssh/config、不复制私钥、不改 known_hosts（home 用当前用户目录展开 ~）
-  const parsed = parseSshConfigFile(filePath, { home: os.homedir() })
+  const parsed = parseSshConfigFile(filePath, {
+    home: os.homedir(),
+    resolveProxyJump: true,
+    existingProfiles: profiles.map((p) => ({
+      name: p.name,
+      host: p.host ?? '',
+      port: p.port ?? 22,
+      username: p.username ?? 'root',
+      mode: p.mode ?? 'direct',
+      ...(p.jump ? { jump: p.jump } : {}),
+      ...(p.aliases && p.aliases.length > 0 ? { aliases: p.aliases } : {})
+    }))
+  })
   const body = buildSshConfigCandidates(parsed, profiles, filePath)
   return { status: body.ok ? 200 : 404, body }
 }
@@ -274,6 +289,7 @@ function makeHandler(deps: MiscRouteDeps): ExtraRouteHandler {
       try {
         const r = await getMonitor().sample(profile, {
           secrets: ctx.secrets,
+          profiles: ctx.profiles,
           proxy: ctx.proxy,
           hostKey: ctx.hostKey,
           knownHostsFile: ctx.knownHostsFile,

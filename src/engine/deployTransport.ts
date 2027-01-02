@@ -27,7 +27,7 @@ import { putFile, resolveRemoteDir } from '../core/sftpTransfer'
 import { resolveMenuHints, type MenuHints } from '../core/menu'
 import type { OverwriteMode } from '../core/zmodem'
 import type { DeployStage } from '../core/deployPlan'
-import type { EngineProfile } from './profiles'
+import { loadProfiles, type EngineProfile } from './profiles'
 import { parsePwdOutput, type StageHost, type UploadOutcome } from './deployEngine'
 
 // ── 本地 sftp 不可用判定（与扩展 terminal.ts 同一套：只有「通道打不开」才回退 rz） ──
@@ -116,6 +116,8 @@ async function disableEcho(session: EngineSession, tag: string, log: (m: string)
 export interface DeployTransportOptions {
   /** 取档案密码/私钥口令（由路由 ctx 注入；空串=没有） */
   secrets: (profileName: string) => Promise<string>
+  /** 全部连接档案（用于解析跳板机 `profile.jump`；缺省在需要跳板时现读 profiles.jsonc） */
+  profiles?: readonly EngineProfile[]
   /** CLI `--proxy`（本地 SSH 代理）：覆盖档案 proxy */
   proxy?: string
   log?: (msg: string) => void
@@ -204,7 +206,17 @@ export function createDeployTransport(opts: DeployTransportOptions): DeployTrans
       proxy: opts.proxy,
       log: (m) => log(`[${profile.name}] ${m}`),
       hostKey,
-      knownHostsFile
+      knownHostsFile,
+      profiles: opts.profiles ?? (profile.jump?.trim() ? loadProfiles() : undefined),
+      hopSecret: async (hop) => {
+        const s = await opts.secrets(hop.name)
+        if (hop.authMethod !== 'key' && !s) {
+          throw new Error(
+            `没有获取到跳板机「${hop.name}」的密码：请在桌面「凭据」里保存该档案密码，或用 --passwords-stdin 提供（部署不会弹窗要密码）`
+          )
+        }
+        return s || undefined
+      }
     })
     const entry: PoolConn = { client: connected.client, pendingChannel: connected.channel, closed: false }
     connected.client.on('close', () => {

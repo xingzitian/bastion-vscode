@@ -16,6 +16,7 @@
  */
 
 import * as http from 'http'
+import * as https from 'https'
 import {
   ERR_INVALID_PARAMS,
   headerMismatchError,
@@ -351,6 +352,12 @@ export interface McpClientToken {
   scope: McpScope
 }
 
+export interface McpTlsOptions {
+  cert: string | Buffer
+  key: string | Buffer
+  ca?: string | Buffer
+}
+
 export interface McpHttpOptions extends McpServerOptions {
   /** 主令牌（= default 客户端，full 权限） */
   token: string
@@ -360,10 +367,16 @@ export interface McpHttpOptions extends McpServerOptions {
   port?: number
   /**
    * 严格端口：请求的固定端口不可用（被占 / 绑定失败）时直接拒绝（抛 PortInUseError），
-   * **不**退到随机端口。多窗口交接 / 接管时用：抢不到固定端口就该失败，而不是悄悄换端口。
+   * **不**退到随机端口。多窗口交接 / 接管 / Docker 固定端口时用。
    */
   strictPort?: boolean
   host?: string
+  /** 可选原生 TLS（提供 cert + key 时启用 https.createServer；用于单容器直出 HTTPS） */
+  tls?: McpTlsOptions
+  /** 可选对外域名地址（如 https://mcp.example.com 或 https://mcp.example.com/mcp）；用于端点输出 */
+  publicUrl?: string
+  /** 可选 /healthz 附带只读状态（如活跃会话数；绝不放敏感字段） */
+  healthInfo?: () => Record<string, unknown>
   log?: (msg: string) => void
 }
 
@@ -403,8 +416,9 @@ function tokenEquals(given: string, expected: string): boolean {
  * 「AI 操作的是哪个窗口的会话」必须确定。所以固定端口用之前先探一下。
  */
 export function portInUse(host: string, port: number): Promise<boolean> {
+  const probeHost = host === '0.0.0.0' ? '127.0.0.1' : host === '::' ? '::1' : host
   return new Promise<boolean>((resolve) => {
-    const s = net.connect({ host, port })
+    const s = net.connect({ host: probeHost, port })
     const done = (v: boolean): void => {
       s.destroy()
       resolve(v)
@@ -415,6 +429,11 @@ export function portInUse(host: string, port: number): Promise<boolean> {
   })
 }
 
+function formatPublicMcpUrl(publicUrl: string, mcpPath: string): string {
+  const clean = publicUrl.trim().replace(/\/+$/, '')
+  return clean.endsWith(mcpPath) ? clean : `${clean}${mcpPath}`
+}
+
 export async function startMcpHttpServer(opts: McpHttpOptions): Promise<McpHttpHandle> {
   const server = createMcpServer(opts)
   const token = opts.token
@@ -422,8 +441,9 @@ export async function startMcpHttpServer(opts: McpHttpOptions): Promise<McpHttpH
   const path = '/mcp'
   const sockets = new Set<Socket>()
   const log = opts.log ?? ((): void => {})
+  const startedAt = Date.now()
 
-  const httpServer = http.createServer((req, res) => {
+  const requestHandler = (req: http.IncomingMessage, res: http.ServerResponse): void => {
     const url = req.url ?? '/'
     const bare = url.split('?')[0].replace(/\/+$/, '') || '/'
 
@@ -436,6 +456,30 @@ export async function startMcpHttpServer(opts: McpHttpOptions): Promise<McpHttpH
       }
       res.writeHead(status, headers)
       res.end(text)
+    }
+
+    // ── 轻量免鉴权探活端点（Docker HEALTHCHECK / Caddy / Nginx 用；绝不返回敏感信息）──
+    if (bare === '/healthz') {
+      if (req.method === 'HEAD') {
+        res.writeHead(200, { 'Cache-Control': 'no-store' })
+        res.end()
+        return
+      }
+      if (req.method !== 'GET') {
+        send(405, { error: 'method not allowed', allow: 'GET, HEAD' }, { Allow: 'GET, HEAD' })
+        return
+      }
+      const extra = opts.healthInfo ? opts.healthInfo() : {}
+      send(200, {
+        ok: true,
+        status: 'ok',
+        server: opts.serverName ?? 'bastionshell',
+        version: opts.serverVersion ?? '0.0.0',
+        tls: Boolean(opts.tls),
+        uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
+        ...extra
+      })
+      return
     }
 
     // ── 独立网页版行动面板（GET /ui/*）─────────────────────────────
@@ -746,7 +790,14 @@ export async function startMcpHttpServer(opts: McpHttpOptions): Promise<McpHttpH
         }
       })()
     })
-  })
+  }
+
+  const httpServer = opts.tls
+    ? https.createServer(
+        { cert: opts.tls.cert, key: opts.tls.key, ...(opts.tls.ca ? { ca: opts.tls.ca } : {}) },
+        requestHandler
+      )
+    : http.createServer(requestHandler)
 
   httpServer.on('connection', (s: Socket) => {
     sockets.add(s)
@@ -788,8 +839,12 @@ export async function startMcpHttpServer(opts: McpHttpOptions): Promise<McpHttpH
     const finish = (): void => {
       const addr = httpServer.address()
       const port = addr && typeof addr === 'object' ? addr.port : wantPort
+      const scheme = opts.tls ? 'https' : 'http'
+      const resolvedUrl = opts.publicUrl?.trim()
+        ? formatPublicMcpUrl(opts.publicUrl, path)
+        : `${scheme}://${host}:${port}${path}`
       resolve({
-        url: `http://${host}:${port}${path}`,
+        url: resolvedUrl,
         port,
         token,
         portFallback,

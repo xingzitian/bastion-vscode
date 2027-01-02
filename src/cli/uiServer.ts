@@ -50,11 +50,12 @@ export interface UiServerOptions {
   /** 指纹策略 */
   hostKey?: 'known_hosts' | 'strict' | 'off'
   knownHostsFile?: string
-  /**
-   * 本地 SSH 代理（socks5:// / http://）：/ui 网页终端开出来的会话也走它（CLI `--proxy`）。
+  /** 本地 SSH 代理（socks5:// / http://）：/ui 网页终端开出来的会话也走它（CLI `--proxy`）。
    * ⚠️ 别和 `proxyBase` 混：0.4.13 曾把 Go 壳地址当成本地代理 → 桌面 UI 连不上机器（0.4.23 修）。
    */
   proxy?: string
+  /** 取档案密码/私钥口令（经跳板机建连时取各跳凭据；优先 DPAPI，其次 stdin 密码表） */
+  secrets?: (profileName: string) => Promise<string>
   /** 当前会话表（/api/ai-access 的会话行；界面开的会话也在里面） */
   hostSessions?: () => { id: string; name: string }[]
   /**
@@ -225,7 +226,10 @@ export async function startUiServer(opts: UiServerOptions = {}): Promise<UiServe
           mode: p.mode,
           privateKeyPath: p.privateKeyPath,
           // 0.4.23：桌面档案编辑要看到/保存代理（空 = 直连/跟随 BASTIONSHELL_PROXY；direct = 强制直连）
-          proxy: p.proxy ?? ''
+          proxy: p.proxy ?? '',
+          // 跳板机与别名（与扩展 0.4.25 对齐）
+          jump: p.jump ?? '',
+          aliases: p.aliases ?? []
         }))
       )
       return
@@ -378,25 +382,30 @@ export async function startUiServer(opts: UiServerOptions = {}): Promise<UiServe
           send({ type: 'error', message: 'control 需要 connId 和 host' })
           return
         }
-        // 桌面 shim 的 control 报文（0.4.23 起）：
+        // 桌面 shim 的 control 报文：
         //   { type:'control', connId, host, port, user, password, key, passphrase,
-        //     authMethod?: 'password'|'key', proxy?: string, key?: string }
+        //     authMethod?: 'password'|'key', proxy?: string, jump?: string,
+        //     hopSecrets?: Record<string, string> }
         // - authMethod='key' 且 key 为空 → 走系统 SSH agent（1Password/OpenSSH/Pageant）；
         //   key 填成 .pub 也走 agent（classifyKeyPath 在 connectProfile 里处理）
         // - proxy：档案自己的代理（空=直连/跟随全局；direct=强制直连）；CLI --proxy（opts.proxy）优先于它
+        // - jump：跳板机档案名/别名（优先从 hopSecrets 取每跳密码/口令，其次走 opts.secrets）
         // - 密钥认证时 passphrase 优先取 passphrase，兼容旧桌面把口令放 password 字段
         const keyStr = str('key')
         const authMethod: 'password' | 'key' = str('authMethod') === 'key' || keyStr ? 'key' : 'password'
         const proxyStr = str('proxy').trim()
+        const jumpStr = str('jump').trim()
+        const hopSecretsRaw = m.hopSecrets && typeof m.hopSecrets === 'object' ? (m.hopSecrets as Record<string, unknown>) : undefined
         const profile: EngineProfile = {
-          name: `${str('user')}@${host}`,
+          name: str('profile') || `${str('user')}@${host}`,
           host,
           port: Number(m.port) || 22,
           username: str('user') || 'root',
           authMethod,
           privateKeyPath: keyStr || undefined,
           mode: 'direct',
-          proxy: proxyStr || undefined
+          proxy: proxyStr || undefined,
+          ...(jumpStr ? { jump: jumpStr } : {})
         }
         const authPassword = authMethod === 'key' ? str('passphrase') || str('password') || undefined : str('password') || undefined
         connectProfile(profile, {
@@ -404,7 +413,21 @@ export async function startUiServer(opts: UiServerOptions = {}): Promise<UiServe
           log,
           hostKey: opts.hostKey ?? 'known_hosts',
           knownHostsFile: opts.knownHostsFile,
-          proxy: opts.proxy
+          proxy: opts.proxy,
+          ...(jumpStr
+            ? {
+                profiles: loadProfiles(),
+                hopSecret: async (hop) => {
+                  const inline = hopSecretsRaw?.[hop.name]
+                  if (typeof inline === 'string' && inline) return inline
+                  if (opts.secrets) {
+                    const s = await opts.secrets(hop.name)
+                    if (s) return s
+                  }
+                  return undefined
+                }
+              }
+            : {})
         })
           .then((c) => {
             if (closed) {

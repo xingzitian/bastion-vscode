@@ -25,6 +25,10 @@ export interface EngineProfile {
   mode: 'direct' | 'bastion'
   /** 这个档案走的本地代理（socks5:// / http://）；空 = 直连；写 direct = 强制直连 */
   proxy?: string
+  /** 跳板机：引用另一个直连档案的 name（或别名）；空 = 不经跳板 */
+  jump?: string
+  /** 别名列表（用于连接 / 跳板引用 / 部署任务查找） */
+  aliases?: string[]
   userChoice?: string
   assetPolicy?: string
 }
@@ -37,6 +41,12 @@ export function profilesFilePath(): string {
 
 function str(v: unknown): string {
   return typeof v === 'string' ? v.trim() : ''
+}
+
+function strList(v: unknown): string[] | undefined {
+  if (!Array.isArray(v)) return undefined
+  const list = v.map((x) => (typeof x === 'string' ? x.trim() : '')).filter(Boolean)
+  return list.length > 0 ? list : undefined
 }
 
 /** 读全部档案；文件不存在 / 解析失败返回空数组（CLI 会给出可读提示） */
@@ -57,6 +67,8 @@ export function loadProfiles(file = profilesFilePath()): EngineProfile[] {
     const host = str(o.host)
     if (!name || !host) continue
     const port = Number(o.port)
+    const aliases = strList(o.aliases)
+    const jump = str(o.jump) || undefined
     out.push({
       name,
       host,
@@ -67,16 +79,24 @@ export function loadProfiles(file = profilesFilePath()): EngineProfile[] {
       mode: o.mode === 'direct' ? 'direct' : 'bastion',
       userChoice: str(o.userChoice) || undefined,
       assetPolicy: str(o.assetPolicy) || undefined,
-      proxy: str(o.proxy) || undefined
+      proxy: str(o.proxy) || undefined,
+      ...(jump ? { jump } : {}),
+      ...(aliases ? { aliases } : {})
     })
   }
   return out
 }
 
-/** 按名字（或别名）找档案：先精确 name，再忽略大小写 */
+/** 按名字（或别名 / 主机）找档案：先精确 name → 忽略大小写 name → 别名（忽略大小写）→ host */
 export function findProfile(name: string, file = profilesFilePath()): EngineProfile | undefined {
-  const want = name.trim().toLowerCase()
+  const raw = name.trim()
+  const want = raw.toLowerCase()
   if (!want) return undefined
   const list = loadProfiles(file)
-  return list.find((p) => p.name.toLowerCase() === want) ?? list.find((p) => p.host.toLowerCase() === want)
+  return (
+    list.find((p) => p.name === raw) ??
+    list.find((p) => p.name.toLowerCase() === want) ??
+    list.find((p) => (p.aliases ?? []).some((a) => a.toLowerCase() === want)) ??
+    list.find((p) => p.host.toLowerCase() === want)
+  )
 }
